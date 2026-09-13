@@ -2,7 +2,7 @@
 
 Brushless follow-up to the main [esp32-s3 quad](../README.md) - same overall goal, different everything else. Individual ESCs instead of MOSFET-driven brushed motors, RP2350 instead of ESP32-S3, plain `rustup`/stable instead of the Xtensa toolchain, icm42688 IMU and happymodel EP2 radio instead of wifi.
 
-Currently at the "runs fully off battery, all 4 motors spin via Oneshot125, EP2 bound to the RadioMaster Pocket" stage - no IMU, no mixer, and the control link isn't read by firmware yet (bound at the RF level, not yet parsed in code).
+Currently, everything is basically function but it's not been properly PID tuned. It runs fully off battery, all 4 motors spin via dshot, EP2 binds to transmitter and decodes control packets (radiomaster pocket) -- on core 2, IMU fusion and motor mixing on core 1. The sensor ODR is set to 1khz and logs confirm we are able to easily hit that target.
 
 ![drone frame](/brushless_rp2350/images/front.png)
 ![drone frame](/brushless_rp2350/images/side.png)
@@ -13,12 +13,12 @@ Currently at the "runs fully off battery, all 4 motors spin via Oneshot125, EP2 
 | --------------------------- | --- | --------------------------------------------------------------------------------------- |
 | RP2350 "mini zero"          | 1   | Pro Micro-footprint clone, 29 GPIO broken out                                           |
 | Happymodel SE0802 19000KV   | 4   | brushless motor, matches Mobula7 spec                                                   |
-| MX-5A / MX-5A-L             | 4   | individual 1S ESC, BLHeli_S/Bluejay ("BLS" in listing), one per motor                   |
-| ICM-42688                   | 1   | faster IMU                                                                              |
+| MX-5A                       | 4   | individual 1S ESC, BLHeli_S ("BLS" in listing), one per motor                           |
+| ICM-42688                   | 1   | faster IMU than 20948                                                                   |
 | Happymodel Nano ELRS EP2    | 1   | ELRS receiver, CRSF over UART - pairs with the RadioMaster Pocket's built-in ELRS radio |
 | 1S LiPo battery             | 1   |                                                                                         |
 | TPS63802 buck-boost module  | 1   | 1S -> 5V, powers RP2350 + EP2 - see Power section below                                 |
-| 3d printed frame in stl dir | 1   | ~70mm wheelbase, 45mm props                                                             |
+| 3d printed frame in stl dir | 1   | ~70mm wheelbase, 40mm props                                                             |
 
 ## Status
 
