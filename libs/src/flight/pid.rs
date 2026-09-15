@@ -23,16 +23,12 @@ pub struct Pid {
     prev_error: f32,
     /// anti-windup clamp — keeps integral from growing unbounded
     integral_limit: f32,
-    /// per-second decay applied to the integral before adding this tick's error - see
-    /// RATE_INTEGRAL_LEAK. A persistent error settles at error/leak instead of climbing to
-    /// integral_limit regardless of how small it is
-    leak: f32,
     /// low-pass filter state for the derivative term - see RATE_LPF_HZ
     d_filter: f32,
 }
 
 impl Pid {
-    pub const fn new(kp: f32, ki: f32, kd: f32, integral_limit: f32, leak: f32) -> Self {
+    pub const fn new(kp: f32, ki: f32, kd: f32, integral_limit: f32) -> Self {
         Self {
             kp,
             ki,
@@ -40,7 +36,6 @@ impl Pid {
             integral: 0.0,
             prev_error: f32::NAN,
             integral_limit,
-            leak,
             d_filter: 0.0,
         }
     }
@@ -51,8 +46,11 @@ impl Pid {
             self.reset();
             return self.kp * error;
         }
-        self.integral = (self.integral * (1.0 - self.leak * dt).max(0.0) + error * dt)
-            .clamp(-self.integral_limit, self.integral_limit);
+        // true integrator - integral_limit is the only bound. no leak: a leaky integrator has
+        // finite dc gain so it can't drive steady-state error to zero, which is the whole point
+        // of the i term. betaflight does the same (bounded iterm, no decay)
+        self.integral =
+            (self.integral + error * dt).clamp(-self.integral_limit, self.integral_limit);
         let raw_derivative = if self.prev_error.is_nan() {
             0.0
         } else {

@@ -27,7 +27,7 @@ mod vals {
     pub const ACCEL_MAX: f32 = filters::ACCEL_HEALTHY_MAX * ONE_G;
 
     // scales max tilt between 0 to MAX_TILT_RAD
-    pub const MAX_TILT_RAD: f32 = 45.0 * fusion::DEG_TO_RAD;
+    pub const MAX_TILT_RAD: f32 = 25.0 * fusion::DEG_TO_RAD;
 
     // outer loop p gains
     pub const ANGLE_P_ROLL_PITCH: f32 = 3.0;
@@ -39,29 +39,26 @@ mod vals {
     // order, once the previous term is confirmed stable. INTEGRAL_LIMIT/LEAK below stay
     // inert while their Ki is 0 - both only ever shape the accumulator's value, and Ki=0
     // zeroes that value's contribution to the output regardless
-    pub const RATE_KP_ROLL_PITCH: f32 = 0.05;
-    pub const RATE_KI_ROLL_PITCH: f32 = 0.0; // was 0.3
-    pub const RATE_KD_ROLL_PITCH: f32 = 0.0; // was 0.001
+    pub const RATE_KP_ROLL_PITCH: f32 = 0.08;
+    pub const RATE_KI_ROLL_PITCH: f32 = 1.1; // was 0.3
+    pub const RATE_KD_ROLL_PITCH: f32 = 0.001; // was 0.001
 
     pub const RATE_KP_YAW: f32 = 0.1; // flix 0.3 was set to 0.2
-    pub const RATE_KI_YAW: f32 = 0.0; // was 0.05
+    pub const RATE_KI_YAW: f32 = 0.06; // was 0.05
     pub const RATE_KD_YAW: f32 = 0.0; // was 0.001
 
     pub const INTEGRAL_LIMIT: f32 = 0.3;
-    // per-second decay on the rate pids' integral term - without this, any permanent small error
-    // eventually winds the integral to integral_limit given enough time, no matter how small the error is. with
-    // decay, a persistent error settles at an equilibrium of error/rate_integral_leak instead,
-    // while a genuinely larger disturbance still gets proportionally more integral authority
-    pub const RATE_INTEGRAL_LEAK: f32 = 1.0;
 
     // outer loop angle error deadband - a resting tilt under this is mounting tolerance subtracts the band rather than clamping to it, so there's
     // no discontinuity in commanded rate right at the edge. roll/pitch only: yaw can't wind up
     // (rate_ki_yaw = 0) and has its own heading-hold handling already
+    #[allow(dead_code)] // see the commented-out deadband in the angle loop
     pub const ANGLE_DEADBAND_RAD: f32 = 0.5 * fusion::DEG_TO_RAD;
 }
 
 mod util {
 
+    #[allow(dead_code)] // still referenced by the commented-out angle deadband
     pub(crate) fn deadband(x: f32, band: f32) -> f32 {
         if x > band {
             x - band
@@ -139,21 +136,18 @@ pub async fn run<'a, D>(
         vals::RATE_KI_ROLL_PITCH,
         vals::RATE_KD_ROLL_PITCH,
         vals::INTEGRAL_LIMIT,
-        vals::RATE_INTEGRAL_LEAK,
     );
     let mut pitch_pid = Pid::new(
         vals::RATE_KP_ROLL_PITCH,
         vals::RATE_KI_ROLL_PITCH,
         vals::RATE_KD_ROLL_PITCH,
         vals::INTEGRAL_LIMIT,
-        vals::RATE_INTEGRAL_LEAK,
     );
     let mut yaw_pid = Pid::new(
         vals::RATE_KP_YAW,
         vals::RATE_KI_YAW,
         vals::RATE_KD_YAW,
         vals::INTEGRAL_LIMIT,
-        vals::RATE_INTEGRAL_LEAK,
     );
 
     let mut target_yaw: f32 = 0.0;
@@ -277,14 +271,19 @@ pub async fn run<'a, D>(
         // outer angle-P loop: stick angle -> rate setpoint
         let target_roll = ctrl.roll * vals::MAX_TILT_RAD;
         let target_pitch = ctrl.pitch * vals::MAX_TILT_RAD;
-        let roll_diff = util::deadband(
-            util::wrap_angle(target_roll - actual_roll),
-            vals::ANGLE_DEADBAND_RAD,
-        );
-        let pitch_diff = util::deadband(
-            util::wrap_angle(target_pitch - actual_pitch),
-            vals::ANGLE_DEADBAND_RAD,
-        );
+        // deadband off: it sits on the feedback path, so any tilt under the band never got
+        // corrected and the craft held a standing lean. 0.5 deg is ~4m of drift in 10s.
+        // betaflight has no angle-error deadband either, only rc stick ones
+        let roll_diff = util::wrap_angle(target_roll - actual_roll);
+        let pitch_diff = util::wrap_angle(target_pitch - actual_pitch);
+        // let roll_diff = util::deadband(
+        //     util::wrap_angle(target_roll - actual_roll),
+        //     vals::ANGLE_DEADBAND_RAD,
+        // );
+        // let pitch_diff = util::deadband(
+        //     util::wrap_angle(target_pitch - actual_pitch),
+        //     vals::ANGLE_DEADBAND_RAD,
+        // );
         let roll_rate_sp = vals::ANGLE_P_ROLL_PITCH * roll_diff;
         let pitch_rate_sp = vals::ANGLE_P_ROLL_PITCH * pitch_diff;
         let yaw_rate_sp = vals::ANGLE_P_YAW * util::wrap_angle(target_yaw - actual_yaw) + yaw_ff;
@@ -301,6 +300,18 @@ pub async fn run<'a, D>(
         let duty = motors.set_motors(fl, fr, rl, rr).await;
 
         if log_count == 0 {
+            // rate loop tracking in deg/s - what was asked for vs what the gyro saw. in a rig
+            // that can't rotate act stays near 0 while sp moves, so a big steady gap there means
+            // the loop isn't closing, not that the gains are wrong
+            debug!(
+                "rate sp/act deg/s roll: {}/{} pitch: {}/{} yaw: {}/{}",
+                roll_rate_sp * RAD_TO_DEG,
+                gyro.x * RAD_TO_DEG,
+                pitch_rate_sp * RAD_TO_DEG,
+                gyro.y * RAD_TO_DEG,
+                yaw_rate_sp * RAD_TO_DEG,
+                gyro.z * RAD_TO_DEG,
+            );
             debug!(
                 "torques roll: {} pitch: {} yaw: {} | mix fl: {} fr: {} rl: {} rr: {} | duty fl: {} fr: {} rl: {} rr: {}",
                 roll_torque,
