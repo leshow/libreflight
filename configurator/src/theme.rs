@@ -90,7 +90,8 @@ pub fn card<F: FnOnce(&mut Ui)>(ui: &mut Ui, title: &str, content: F) {
             ui.set_width(CARD_WIDTH);
             ui.label(bold(title).color(ACCENT));
             ui.separator();
-            content(ui);
+            // so two cards can use the same ids inside
+            ui.push_id(title, content);
         });
     });
 }

@@ -1,17 +1,18 @@
 //! connection to a flight controller, runs on its own thread so the window never freezes
 
 use std::{
-    io::{ErrorKind, Read, Write},
+    io::{self, BufRead, BufReader, ErrorKind, Write},
     sync::mpsc::{Receiver, Sender, TryRecvError, channel},
     time::{Duration, Instant},
 };
 
 use protocol::{BadFrame, Decoder, MAX_FRAME, ToFc, ToHost};
+use serialport::SerialPort;
 use tracing::{info, warn};
 
-/// how long to wait for an answer before asking again
-const RETRY: Duration = Duration::from_millis(500);
-/// how long to keep asking
+/// how often to ask the board to stay in config mode, it reboots after a second without
+const ASK_EVERY: Duration = Duration::from_millis(100);
+/// how long to wait for the answer we want
 const GIVE_UP: Duration = Duration::from_secs(3);
 
 /// what a board said about itself
@@ -24,7 +25,8 @@ pub struct Board {
 /// something that happened on the link
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Hello(Board),
+    /// the board is in config mode
+    Connected(Board),
     /// link is gone, with the reason. nothing comes after this
     Closed(String),
 }
@@ -43,16 +45,16 @@ impl Link {
         let (stop_tx, stop) = channel();
         std::thread::spawn(move || {
             info!(path, "connecting");
-            let send = |event| {
+            let tx_send = |event| {
                 // fails when the link was dropped, stop covers that
                 let _ = tx.send(event);
                 wake();
             };
-            match run(&path, &stop, &send) {
+            match run(&path, &stop, &tx_send) {
                 Ok(()) => info!(path, "disconnected"),
                 Err(reason) => {
                     warn!(path, reason, "link closed");
-                    send(Event::Closed(reason));
+                    tx_send(Event::Closed(reason));
                 }
             }
         });
@@ -62,95 +64,123 @@ impl Link {
         }
     }
 
-    /// Events that arrived since the last call
-    pub fn events(&self) -> impl Iterator<Item = Event> {
-        self.events.try_iter()
+    /// The next event, none if nothing happened since the last call
+    pub fn next_event(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+}
+
+/// sends and receives whole messages over a serial port
+struct Serial {
+    port: BufReader<Box<dyn SerialPort>>,
+    decoder: Decoder,
+}
+
+impl Serial {
+    fn open(path: &str) -> io::Result<Self> {
+        // usb serial ignores the baud rate
+        let port = serialport::new(path, 115_200)
+            .timeout(Duration::from_millis(100))
+            .open()?;
+        Ok(Self {
+            port: BufReader::new(port),
+            decoder: Decoder::default(),
+        })
+    }
+
+    fn send(&mut self, msg: &ToFc) -> io::Result<()> {
+        let mut buf = [0; MAX_FRAME];
+        let bytes = protocol::encode(msg, &mut buf).ok_or(ErrorKind::InvalidInput)?;
+        self.port.get_mut().write_all(bytes)?;
+        self.port.get_mut().flush()
+    }
+
+    /// The next message, none if there isn't a whole one yet
+    fn recv(&mut self) -> io::Result<Option<ToHost<'_>>> {
+        let bytes = match self.port.fill_buf() {
+            Ok([]) => return Err(ErrorKind::BrokenPipe.into()),
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::TimedOut => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut rest = bytes;
+        let msg = self.decoder.decode(&mut rest);
+        let used = bytes.len() - rest.len();
+        self.port.consume(used);
+        if msg == Some(Err(BadFrame)) {
+            // the first message can be cut short
+            warn!("skipped a bad frame");
+        }
+        Ok(msg.and_then(Result::ok))
     }
 }
 
 // runs until the link gets dropped, fails if the board goes away
 fn run<F: Fn(Event)>(path: &str, stop: &Receiver<()>, send: &F) -> Result<(), String> {
-    // usb serial ignores the baud rate
-    let mut port = serialport::new(path, 115_200)
-        .timeout(Duration::from_millis(100))
-        .open()
-        .map_err(|e| format!("can't open {path}: {e}"))?;
+    let lost = |e| format!("lost the board: {e}");
+    let mut serial = Serial::open(path).map_err(|e| format!("can't open {path}: {e}"))?;
 
-    let mut buf = [0; MAX_FRAME];
-    let hello = protocol::encode(&ToFc::Hello, &mut buf).expect("hello fits in a frame");
-
-    let mut decoder = Decoder::default();
-    let mut buf = [0; 1024];
-    let start = Instant::now();
+    // says hello until the board answers, then keeps asking for config mode
+    let mut ask = ToFc::Hello;
+    let mut waiting_for = "no answer, is this a libreflight board?";
     let mut asked: Option<Instant> = None;
-    let mut answered = false;
+    let mut answered = Instant::now();
+    let mut board = None;
 
     while stop.try_recv() != Err(TryRecvError::Disconnected) {
-        if !answered {
-            if start.elapsed() > GIVE_UP {
-                return Err("no answer, is this a libreflight board?".into());
-            }
-            // the first one gets lost if another program left stray bytes on the port
-            if asked.is_none_or(|at| at.elapsed() > RETRY) {
-                port.write_all(hello).map_err(|e| lost(&e))?;
-                asked = Some(Instant::now());
-            }
+        if asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
+            serial.send(&ask).map_err(lost)?;
+            asked = Some(Instant::now());
         }
-        let n = match port.read(&mut buf) {
-            Ok(n) => n,
-            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::Interrupted) => continue,
-            Err(e) => return Err(lost(&e)),
-        };
-        if n == 0 {
-            return Err("board unplugged".into());
-        }
-        let mut input = &buf[..n];
-        while let Some(msg) = decoder.decode(&mut input) {
-            match msg {
-                Ok(msg) => {
-                    let board = check_hello(msg)?;
-                    info!(board.name, board.firmware, "board answered");
-                    answered = true;
-                    send(Event::Hello(board));
+        match serial.recv().map_err(lost)? {
+            Some(ToHost::Hello {
+                msgv,
+                board: name,
+                firmware,
+            }) if ask == ToFc::Hello => {
+                check_version(msgv)?;
+                info!(name, firmware, "board answered");
+                board = Some(Board {
+                    name: name.into(),
+                    firmware: firmware.into(),
+                });
+                ask = ToFc::Config;
+                waiting_for = "board is busy, disarm it and try again";
+                answered = Instant::now();
+            }
+            Some(ToHost::Config) => {
+                // only the first one is news
+                if let Some(board) = board.take() {
+                    info!("in config mode");
+                    send(Event::Connected(board));
+                    waiting_for = "board stopped answering";
                 }
-                // the first message can be cut short
-                Err(BadFrame) => warn!("skipped a bad frame"),
+                answered = Instant::now();
             }
+            // busy, a late hello, or nothing yet
+            _ => {}
+        }
+        if answered.elapsed() > GIVE_UP {
+            return Err(waiting_for.into());
         }
     }
-    Ok(())
+    serial.send(&ToFc::Reboot).map_err(lost)
 }
 
-fn lost(e: &std::io::Error) -> String {
-    match e.kind() {
-        ErrorKind::BrokenPipe | ErrorKind::NotConnected => "board unplugged".into(),
-        _ => format!("lost the board: {e}"),
-    }
-}
-
-// fails if the board speaks a different protocol version
-fn check_hello(
-    ToHost::Hello {
-        msgv,
-        board,
-        firmware,
-    }: ToHost,
-) -> Result<Board, String> {
+fn check_version(msgv: u8) -> Result<(), String> {
     if msgv != protocol::VERSION {
         return Err(format!(
             "board speaks protocol version {msgv}, this app needs {}. update the older one",
             protocol::VERSION
         ));
     }
-    Ok(Board {
-        name: board.into(),
-        firmware: firmware.into(),
-    })
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     fn next(link: &Link) -> Event {
         link.events.recv_timeout(Duration::from_secs(5)).unwrap()
@@ -164,13 +194,8 @@ mod tests {
 
     #[test]
     fn rejects_other_protocol_versions() {
-        let hello = |msgv| ToHost::Hello {
-            msgv,
-            board: "b",
-            firmware: "f",
-        };
-        assert!(check_hello(hello(protocol::VERSION)).is_ok());
-        assert!(check_hello(hello(protocol::VERSION + 1)).is_err());
+        assert!(check_version(protocol::VERSION).is_ok());
+        assert!(check_version(protocol::VERSION + 1).is_err());
     }
 
     // these play the board over a pseudo terminal, so the real serial code runs
@@ -187,39 +212,77 @@ mod tests {
             (board, app, link)
         }
 
-        fn wait_for_hello(board: &mut TTYPort) {
+        // skips everything else
+        fn wait_for(board: &mut TTYPort, wanted: ToFc) {
             let mut decoder = Decoder::default();
             let mut byte = [0];
             loop {
                 board.read_exact(&mut byte).unwrap();
-                if let Some(msg) = decoder.decode(&mut &byte[..]) {
-                    assert_eq!(msg, Ok(ToFc::Hello));
+                if decoder.decode(&mut &byte[..]) == Some(Ok(wanted)) {
                     return;
                 }
             }
         }
 
-        #[test]
-        fn connects_then_notices_the_unplug() {
-            let (mut board, _app, link) = fake_board();
-            // ignore the first one, so it has to ask again
-            wait_for_hello(&mut board);
-            wait_for_hello(&mut board);
-
-            let hello = ToHost::Hello {
-                msgv: protocol::VERSION,
-                board: "libre_fc",
-                firmware: "0.1.0",
-            };
+        fn answer(board: &mut TTYPort, msg: ToHost) {
             let mut buf = [0; MAX_FRAME];
-            board.write_all(b"junk\0").unwrap();
-            board
-                .write_all(protocol::encode(&hello, &mut buf).unwrap())
-                .unwrap();
-            assert!(matches!(next(&link), Event::Hello(board) if board.name == "libre_fc"));
+            let bytes = protocol::encode(&msg, &mut buf).unwrap();
+            board.write_all(bytes).unwrap();
+        }
 
+        const HELLO: ToHost = ToHost::Hello {
+            msgv: protocol::VERSION,
+            board: "libre_fc",
+            firmware: "0.1.0",
+        };
+
+        fn connect(board: &mut TTYPort, link: &Link) {
+            // ignore the first one, so it has to ask again
+            wait_for(board, ToFc::Hello);
+            wait_for(board, ToFc::Hello);
+            board.write_all(b"junk\0").unwrap();
+            answer(board, HELLO);
+            // busy at first, like a board that's still starting
+            wait_for(board, ToFc::Config);
+            answer(board, ToHost::Busy);
+            wait_for(board, ToFc::Config);
+            answer(board, ToHost::Config);
+            assert!(matches!(next(link), Event::Connected(board) if board.name == "libre_fc"));
+        }
+
+        #[test]
+        fn reboots_the_board_on_disconnect() {
+            let (mut board, _app, link) = fake_board();
+            connect(&mut board, &link);
+            // keeps asking, so the board stays in config mode
+            wait_for(&mut board, ToFc::Config);
+            drop(link);
+            wait_for(&mut board, ToFc::Reboot);
+        }
+
+        #[test]
+        fn notices_the_unplug() {
+            let (mut board, _app, link) = fake_board();
+            connect(&mut board, &link);
             drop(board);
             assert!(matches!(next(&link), Event::Closed(_)));
+        }
+
+        #[test]
+        fn notices_a_frozen_board() {
+            let (mut board, _app, link) = fake_board();
+            connect(&mut board, &link);
+            assert!(matches!(next(&link), Event::Closed(reason) if reason.contains("stopped")));
+        }
+
+        #[test]
+        fn gives_up_on_an_armed_board() {
+            let (mut board, _app, link) = fake_board();
+            wait_for(&mut board, ToFc::Hello);
+            answer(&mut board, HELLO);
+            wait_for(&mut board, ToFc::Config);
+            answer(&mut board, ToHost::Busy);
+            assert!(matches!(next(&link), Event::Closed(reason) if reason.contains("disarm")));
         }
 
         #[test]

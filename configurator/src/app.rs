@@ -41,12 +41,14 @@ impl Port {
     }
 }
 
-/// an open connection
-struct Session {
-    link: Link,
-    port: String,
-    /// none until the board answers
-    board: Option<Board>,
+/// where the connection is at
+#[derive(Default)]
+enum State {
+    #[default]
+    Disconnected,
+    Connecting,
+    Connected(Board),
+    Failed(String),
 }
 
 #[derive(Default)]
@@ -54,14 +56,15 @@ pub struct App {
     ports: Vec<Port>,
     ports_checked: Option<Instant>,
     selected: Option<String>,
-    session: Option<Session>,
-    error: Option<String>,
+    state: State,
+    // INVARIANT: only set while connecting or connected
+    link: Option<Link>,
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_link();
-        if self.session.is_none() {
+        if self.link.is_none() {
             self.refresh_ports();
             ctx.request_repaint_after(PORT_REFRESH);
         }
@@ -73,14 +76,13 @@ impl eframe::App for App {
             .show_separator_line(false)
             .show(ui, |ui| self.header(ui));
         // a strip in the status color, so the state is easy to spot
-        let (color, _) = self.status(ui);
+        let (color, text) = self.status(ui);
         Panel::top("strip")
             .frame(Frame::new().fill(color))
             .show_separator_line(false)
             .exact_size(STATUS_STRIP_HEIGHT)
             .show(ui, |_| {});
         Panel::bottom("status").show(ui, |ui| {
-            let (color, text) = self.status(ui);
             ui.colored_label(color, text);
         });
         Panel::left("tabs")
@@ -97,29 +99,22 @@ impl eframe::App for App {
 
 impl App {
     fn connect(&mut self, port: String, ctx: &Context) {
-        self.error = None;
         let ctx = ctx.clone();
-        self.session = Some(Session {
-            link: Link::open(port.clone(), move || ctx.request_repaint()),
-            port,
-            board: None,
-        });
+        self.link = Some(Link::open(port, move || ctx.request_repaint()));
+        self.state = State::Connecting;
+    }
+
+    fn disconnect(&mut self, state: State) {
+        self.link = None;
+        self.state = state;
     }
 
     fn poll_link(&mut self) {
-        let Some(session) = &mut self.session else {
-            return;
-        };
-        let mut closed = None;
-        for event in session.link.events() {
+        while let Some(event) = self.link.as_ref().and_then(Link::next_event) {
             match event {
-                Event::Hello(board) => session.board = Some(board),
-                Event::Closed(reason) => closed = Some(reason),
+                Event::Connected(board) => self.state = State::Connected(board),
+                Event::Closed(reason) => self.disconnect(State::Failed(reason)),
             }
-        }
-        if closed.is_some() {
-            self.session = None;
-            self.error = closed;
         }
     }
 
@@ -140,8 +135,8 @@ impl App {
             })
             .collect();
 
-        let still_there = |path: &String| self.ports.iter().any(|port| port.path == *path);
-        if !self.selected.as_ref().is_some_and(still_there) {
+        let connected = |path: &String| self.ports.iter().any(|port| port.path == *path);
+        if !self.selected.as_ref().is_some_and(connected) {
             // only pick our own boards, anything else is up to the user
             let ours = self.ports.iter().find(|port| port.ours);
             self.selected = ours.map(|port| port.path.clone());
@@ -150,16 +145,11 @@ impl App {
 
     /// color and text for the current state
     fn status(&self, ui: &Ui) -> (Color32, String) {
-        match (&self.session, &self.error) {
-            (Some(Session { board: Some(b), .. }), _) => {
-                (theme::CONNECTED, format!("connected to {}", b.name))
-            }
-            (Some(session), _) => (
-                theme::CONNECTING,
-                format!("connecting to {}...", session.port),
-            ),
-            (None, Some(error)) => (theme::ERROR, error.clone()),
-            (None, None) => (ui.visuals().weak_text_color(), "not connected".into()),
+        match &self.state {
+            State::Disconnected => (ui.visuals().weak_text_color(), "not connected".into()),
+            State::Connecting => (theme::CONNECTING, "connecting...".into()),
+            State::Connected(board) => (theme::CONNECTED, format!("connected to {}", board.name)),
+            State::Failed(reason) => (theme::ERROR, reason.clone()),
         }
     }
 
@@ -181,19 +171,19 @@ impl App {
     }
 
     fn connect_button(&mut self, ui: &mut Ui) {
-        let (text, color) = match &self.session {
-            Some(_) => ("Disconnect", theme::DISCONNECT_BUTTON),
-            None => ("Connect", theme::CONNECT_BUTTON),
+        let (text, color) = match &self.link {
+            Some(_) => ("disconnect", theme::DISCONNECT_BUTTON),
+            None => ("connect", theme::CONNECT_BUTTON),
         };
         let button = Button::new(theme::bold(text).color(Color32::WHITE))
             .fill(color)
             .min_size(CONNECT_SIZE);
-        let enabled = self.session.is_some() || self.selected.is_some();
+        let enabled = self.link.is_some() || self.selected.is_some();
         if !ui.add_enabled(enabled, button).clicked() {
             return;
         }
-        if self.session.is_some() {
-            self.session = None;
+        if self.link.is_some() {
+            self.disconnect(State::Disconnected);
         } else if let Some(port) = self.selected.clone() {
             self.connect(port, ui.ctx());
         }
@@ -210,7 +200,7 @@ impl App {
             None => "pick a port",
         };
         // can't switch while connected
-        ui.add_enabled_ui(self.session.is_none(), |ui| {
+        ui.add_enabled_ui(self.link.is_none(), |ui| {
             let combo = ComboBox::from_id_salt("port")
                 .width(PORT_PICKER_WIDTH)
                 .selected_text(text)
@@ -227,7 +217,7 @@ impl App {
     }
 
     fn tabs(&self, ui: &mut Ui) {
-        let connected = matches!(&self.session, Some(Session { board: Some(_), .. }));
+        let connected = matches!(self.state, State::Connected(_));
         let size = vec2(ui.available_width(), TAB_HEIGHT);
         let setup = Button::selectable(connected, "Setup").min_size(size);
         ui.add_enabled(connected, setup);
@@ -240,11 +230,7 @@ impl App {
     }
 
     fn content(&self, ui: &mut Ui) {
-        let Some((session, board)) = self
-            .session
-            .as_ref()
-            .and_then(|session| Some((session, session.board.as_ref()?)))
-        else {
+        let State::Connected(board) = &self.state else {
             welcome(ui);
             return;
         };
@@ -255,7 +241,13 @@ impl App {
             });
             theme::card(ui, "Connection", |ui| {
                 let version = protocol::VERSION.to_string();
-                rows(ui, &[("Port", &session.port), ("Protocol", &version)]);
+                rows(
+                    ui,
+                    &[
+                        ("Port", self.selected.as_deref().unwrap_or_default()),
+                        ("Protocol", &version),
+                    ],
+                );
             });
         });
     }
@@ -271,7 +263,7 @@ fn welcome(ui: &mut Ui) {
 }
 
 fn rows(ui: &mut Ui, rows: &[(&str, &str)]) {
-    Grid::new(rows[0].0).num_columns(2).show(ui, |ui| {
+    Grid::new("rows").num_columns(2).show(ui, |ui| {
         for (name, value) in rows {
             ui.weak(*name);
             ui.label(*value);
