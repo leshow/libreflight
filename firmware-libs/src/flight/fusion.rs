@@ -50,6 +50,10 @@ pub struct Fusion<S, F> {
     _sensor: PhantomData<S>,
 }
 
+// uf-ahrs has its own accel smoothing, zero turns it off. it wouldn't work here anyway, the
+// filter gets rebuilt every update so its history would be lost
+const ACCEL_TAU: Duration = Duration::ZERO;
+
 pub struct ICM20948; // 9DOF: accel + gyro + mag
 pub struct MPU6050; // 6DOF: accel + gyro only
 pub struct ICM42688; // 6DOF: accel + gyro only, no onboard mag
@@ -344,7 +348,10 @@ impl FusionBuilder<ICM20948, Madgwick> {
             filter: Madgwick {
                 inner: UfMadgwick::new(
                     Duration::from_secs_f32(self.sample_period),
-                    MadgwickParams { beta: self.beta },
+                    MadgwickParams {
+                        beta: self.beta,
+                        tau_accelerometer: ACCEL_TAU,
+                    },
                 ),
                 beta: self.beta,
             },
@@ -359,7 +366,10 @@ impl FusionBuilder<MPU6050, Madgwick> {
             filter: Madgwick {
                 inner: UfMadgwick::new(
                     Duration::from_secs_f32(self.sample_period),
-                    MadgwickParams { beta: self.beta },
+                    MadgwickParams {
+                        beta: self.beta,
+                        tau_accelerometer: ACCEL_TAU,
+                    },
                 ),
                 beta: self.beta,
             },
@@ -374,7 +384,10 @@ impl FusionBuilder<ICM42688, Madgwick> {
             filter: Madgwick {
                 inner: UfMadgwick::new(
                     Duration::from_secs_f32(self.sample_period),
-                    MadgwickParams { beta: self.beta },
+                    MadgwickParams {
+                        beta: self.beta,
+                        tau_accelerometer: ACCEL_TAU,
+                    },
                 ),
                 beta: self.beta,
             },
@@ -427,6 +440,7 @@ impl FusionBuilder<ICM20948, Mahony> {
         let params = MahonyParams {
             kp: self.kp,
             ki: self.ki,
+            tau_accelerometer: ACCEL_TAU,
         };
         Fusion {
             filter: Mahony {
@@ -443,6 +457,7 @@ impl FusionBuilder<MPU6050, Mahony> {
         let params = MahonyParams {
             kp: self.kp,
             ki: self.ki,
+            tau_accelerometer: ACCEL_TAU,
         };
         Fusion {
             filter: Mahony {
@@ -459,6 +474,7 @@ impl FusionBuilder<ICM42688, Mahony> {
         let params = MahonyParams {
             kp: self.kp,
             ki: self.ki,
+            tau_accelerometer: ACCEL_TAU,
         };
         Fusion {
             filter: Mahony {
@@ -573,6 +589,7 @@ impl Fusion<ICM20948, Madgwick> {
             dt,
             MadgwickParams {
                 beta: self.filter.beta,
+                tau_accelerometer: ACCEL_TAU,
             },
             current_q,
         );
@@ -588,6 +605,7 @@ impl Fusion<ICM20948, Madgwick> {
             dt,
             MadgwickParams {
                 beta: self.filter.beta,
+                tau_accelerometer: ACCEL_TAU,
             },
             current_q,
         );
@@ -605,6 +623,7 @@ impl Fusion<MPU6050, Madgwick> {
             dt,
             MadgwickParams {
                 beta: self.filter.beta,
+                tau_accelerometer: ACCEL_TAU,
             },
             current_q,
         );
@@ -622,6 +641,7 @@ impl Fusion<ICM42688, Madgwick> {
             dt,
             MadgwickParams {
                 beta: self.filter.beta,
+                tau_accelerometer: ACCEL_TAU,
             },
             current_q,
         );

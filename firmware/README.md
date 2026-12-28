@@ -2,19 +2,19 @@
 
 Brushless follow-up to the main [esp32-s3 quad](https://github.com/leshow/embassy_drone) - same overall goal, different everything else. Individual ESCs instead of MOSFET-driven brushed motors, RP2350 instead of ESP32-S3, plain `rustup`/stable instead of the Xtensa toolchain, icm42688 IMU and happymodel EP2 radio instead of wifi.
 
-Currently, everything is basically function but it's not been properly PID tuned. It runs fully off battery, all 4 motors spin via dshot, EP2 binds to transmitter and decodes control packets (radiomaster pocket) -- on core 2, IMU fusion and motor mixing on core 1. The sensor ODR is set to 1khz and logs confirm we are able to easily hit that target.
+Currently, everything is basically functioning but it's not been properly PID tuned. It runs fully off battery, all 4 motors spin via dshot, EP2 binds to transmitter and decodes control packets (radiomaster pocket) -- on core 2, IMU fusion and motor mixing on core 1. The sensor ODR is set to 1khz and logs confirm we are able to easily hit that target.
 
 ![drone frame](images/front.png)
 ![drone frame](images/side.png)
 
-## Parts list (planned)
+## Parts list (for supermini)
 
 | Part                        | Qty | Notes                                                                                   |
 | --------------------------- | --- | --------------------------------------------------------------------------------------- |
 | RP2350 "mini zero"          | 1   | Pro Micro-footprint clone, 29 GPIO broken out                                           |
 | Happymodel SE0802 19000KV   | 4   | brushless motor, matches Mobula7 spec                                                   |
 | MX-5A                       | 4   | individual 1S ESC, BLHeli_S ("BLS" in listing), one per motor                           |
-| ICM-42688                   | 1   | faster IMU than 20948                                                                   |
+| ICM-42688                   | 1   |                                                                                         |
 | Happymodel Nano ELRS EP2    | 1   | ELRS receiver, CRSF over UART - pairs with the RadioMaster Pocket's built-in ELRS radio |
 | 1S LiPo battery             | 1   |                                                                                         |
 | TPS63802 buck-boost module  | 1   | 1S -> 5V, powers RP2350 + EP2 - see Power section below                                 |
@@ -23,7 +23,7 @@ Currently, everything is basically function but it's not been properly PID tuned
 ## Status
 
 - [x] single motor spins via standard servo-PWM on the bench (superseded, see below)
-- [x] 4 of 4 motors spin via Oneshot125 on the bench (`src/main.rs`, GPIO10/11/12/13)
+- [x] 4 of 4 motors spin via Oneshot125 on the bench (GPIO10/11/12/13)
 - [x] TPS63802 boost converter + EP2 wired up, whole system (RP2350 + motors) runs and arms/spins purely off battery, no USB - confirms the VSYS/power decision above works in practice
 - [x] EP2 bound to the RadioMaster Pocket (solid LED) - RF link confirmed working end to end
 - [x] all 4 motors + mixer (reusing `libs::mixer`)
@@ -40,6 +40,21 @@ Two separate power domains:
 
 All grounds - battery, ESCs, RP2350, EP2, boost converter - share one common reference.
 
+## Boards
+
+One binary per board. Pins live in `src/boards/`, wiring them up happens in `src/bin/`.
+
+| Binary      | Board                                                                                              |
+| ----------- | -------------------------------------------------------------------------------------------------- |
+| `libre_fc`  | [libreFC](https://github.com/leshow/libreFC) rev 0.1, `add_osd` branch. Not tested on hardware yet |
+| `mini_zero` | the quad described above                                                                           |
+
+Flash the binary that matches your board, the wrong one can drive pins against other outputs. On libreFC, check the motor order with props off.
+
+## Arming
+
+The arm switch has to be seen off once after boot, and the throttle has to be low. Losing the radio for 500ms disarms, and the throttle has to be low again to re-arm.
+
 ## Building
 
 Standalone crate, uses the `stable` toolchain with the `thumbv8m.main-none-eabihf` target.
@@ -52,13 +67,13 @@ cargo build --release
 Flash over USB/BOOTSEL (no debug probe needed - requires [picotool](https://github.com/raspberrypi/picotool)):
 
 ```sh
-cargo flash-usb
+cargo flash-usb --bin mini_zero # or libre_fc
 ```
 
 Or, once SWD is soldered up to a debug probe, flash and get live `defmt` output:
 
 ```sh
-cargo flash-probe
+cargo flash-probe --bin mini_zero # or libre_fc
 ```
 
 ### Setting up the debug probe

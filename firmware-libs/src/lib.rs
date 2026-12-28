@@ -22,6 +22,7 @@ pub fn get_port() -> u16 {
         .unwrap_or(UDP_PORT_DEFAULT)
 }
 
+pub mod arming;
 pub mod calibrate;
 pub mod control;
 pub mod flight;

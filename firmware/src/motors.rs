@@ -1,9 +1,13 @@
 use defmt::info;
 use embassy_dshot::{Command, DshotPioAsync, DshotSpeed, rp::DshotPio};
-use embassy_rp::{Peri, peripherals::PIO0};
+use embassy_rp::peripherals::PIO0;
 use embassy_time::Duration;
 
-use crate::{Irqs, MotorFl, MotorFr, MotorRl, MotorRr};
+/// dshot driver for four motors
+pub type Dshot = DshotPio<'static, 4, PIO0>;
+
+/// dshot bitrate for every board
+pub const DSHOT_SPEED: DshotSpeed = DshotSpeed::DShot300;
 
 // DShot throttle range is 0-1999 (embassy-dshot's own 0-based abstraction over the raw
 // 48-2047 DShot wire values). THROTTLE_MIN is already the lowest valid *spin* value, not
@@ -21,23 +25,7 @@ pub struct Motors<'a> {
 impl<'a> Motors<'a> {
     // order is fl, fr, rl, rr throughout. ARMS during
     // init (2s of MotorStop)
-    pub async fn init(
-        pio: Peri<'static, PIO0>,
-        pin_10: Peri<'static, MotorFl>,
-        pin_11: Peri<'static, MotorFr>,
-        pin_12: Peri<'static, MotorRl>,
-        pin_13: Peri<'static, MotorRr>,
-    ) -> Self {
-        let mut dshot = DshotPio::<4, PIO0>::new(
-            pio,
-            Irqs,
-            pin_10,
-            pin_11,
-            pin_12,
-            pin_13,
-            DshotSpeed::DShot300,
-        );
-
+    pub async fn init(mut dshot: DshotPio<'a, 4, PIO0>) -> Self {
         info!("arming ESCs");
         dshot.arm_async(Duration::from_secs(2)).await;
         info!("motors initialized");

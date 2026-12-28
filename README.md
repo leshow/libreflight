@@ -5,11 +5,11 @@ Rust flight controller firmware for the RP2350, built on embassy. WIP, the PID g
 Aims to run on the [libreFC](https://github.com/leshow/libreFC) board.
 
 - `firmware/` - RP2350 firmware, see its [README](firmware/README.md)
-- `libs/` - hardware independent flight code (fusion, PID, mixer), testable on the host
+- `firmware-libs/` - hardware independent flight code (fusion, PID, mixer), testable on the host
 
 ```sh
 cd firmware && cargo build --release
-cd libs && cargo test
+cd firmware-libs && cargo test
 ```
 
 Split out of [embassy_drone](https://github.com/leshow/embassy_drone) with history.

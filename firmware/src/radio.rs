@@ -2,33 +2,28 @@ use crsf::{
     MAX_PACKET_LENGTH, PACKET_HEADER_LENGTH, Packet, PacketError, PacketParser, RcChannels,
 };
 use defmt::{trace, warn};
-use embassy_rp::{
-    Peri,
-    peripherals::PIN_1,
-    uart::{Config as UartConfig, UartRx},
-};
+use embassy_rp::uart::{Async, Config as UartConfig, UartRx};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
 use embassy_time::Instant;
 use {defmt_rtt as _, panic_probe as _};
 
-use crate::{CtrlTx, Irqs, RadioDma, RadioUart};
+use crate::CtrlTx;
 
 // latest control input radio w/ timestamp
 // watch keeps only latest value for some const num of recvers
 pub static CONTROLS: Watch<CriticalSectionRawMutex, (Controls, Instant), 1> = Watch::new();
 
+/// uart settings for CRSF
+pub fn uart_config() -> UartConfig {
+    let mut config = UartConfig::default();
+    // CRSF: 420000 baud
+    config.baudrate = 420_000;
+    config
+}
+
 // reads CRSF frames from EP2 receiver
 #[embassy_executor::task]
-pub async fn read_radio(
-    uart: Peri<'static, RadioUart>,
-    rx_pin: Peri<'static, PIN_1>,
-    dma: Peri<'static, RadioDma>,
-) {
-    let mut uart_config = UartConfig::default();
-    // CRSF: 420000 baud
-    uart_config.baudrate = 420_000;
-
-    let mut rx = UartRx::new(uart, rx_pin, Irqs, dma, uart_config);
+pub async fn read_radio(mut rx: UartRx<'static, Async>) {
     let mut parser = PacketParser::<64>::new();
     // only log when a channel value actually changes
     let mut last: Option<[u16; 16]> = None;

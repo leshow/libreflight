@@ -15,6 +15,7 @@ runner = "picotool load -u -v -x -t elf"
 rustflags = ["-C", "target-cpu=cortex-m33"]
 
 [alias]
+# pick a board with --bin, e.g. `cargo flash-usb --bin libre_fc`
 # same as plain `cargo run --release` - spelled out for symmetry with flash-probe
 flash-usb = "run --release"
 # use pi debug probe: need to connect SWD|SWCLK|SWDIO and it will flash + stream defmt over RTT instead of BOOTSEL/UF2

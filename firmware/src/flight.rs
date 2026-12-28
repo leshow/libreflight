@@ -1,19 +1,18 @@
 use crate::{CtrlRx, motors::Motors};
-use defmt::{debug, error, info};
-use embassy_rp::{
-    Peri,
-    gpio::{Input, Pull},
-    peripherals::PIN_6,
-};
+use defmt::{debug, error, info, warn};
+use embassy_rp::gpio::Input;
 use embassy_time::{Duration, Instant};
 
 use {defmt_rtt as _, panic_probe as _};
 
-use libs::flight::{
-    filters,
-    fusion::{FusionBuilder, RAD_TO_DEG},
-    pid::Pid,
-    sensors::ImuRead,
+use libs::{
+    arming::{ArmGate, ArmInput, MIN_THROTTLE},
+    flight::{
+        filters,
+        fusion::{FusionBuilder, RAD_TO_DEG},
+        pid::Pid,
+        sensors::ImuRead,
+    },
 };
 use nalgebra::Vector3;
 
@@ -110,14 +109,13 @@ mod util {
 pub async fn run<'a, D>(
     mut sensor: crate::imu::Sensor<icm426xx::ICM42688<D, icm426xx::Ready>>,
     mut motors: Motors<'a>,
-    int1: Peri<'static, PIN_6>,
+    mut int1: Input<'static>,
     mut rx: CtrlRx<'a>,
 ) where
     D: embedded_hal_async::spi::SpiDevice,
     D::Error: defmt::Format,
 {
     let mut log_count: u32 = 0;
-    let mut int1 = Input::new(int1, Pull::None);
     let mut fusion = FusionBuilder::new().icm42688().madgwick().build();
     let mut last = Instant::now();
     let mut dt_stats = util::DtStats::new();
@@ -150,7 +148,9 @@ pub async fn run<'a, D>(
 
     let mut target_yaw: f32 = 0.0;
     let mut yaw_init = false;
+    let mut arm_gate = ArmGate::default();
     let mut last_armed = false;
+    let mut last_refused = false;
 
     loop {
         int1.wait_for_high().await;
@@ -217,7 +217,18 @@ pub async fn run<'a, D>(
         // latest control input, with a staleness check for failsafe (no pkt in last 500ms)
         let controls = rx.try_get();
         let fresh = controls.is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(500));
-        let armed = fresh && controls.is_some_and(|(c, _)| c.armed);
+        let arm_input = controls.filter(|_| fresh).map(|(c, _)| ArmInput {
+            switch: c.armed,
+            throttle: c.throttle,
+        });
+        let armed = arm_gate.update(arm_input);
+
+        // say why once, not every tick
+        let refused = !armed && arm_input.is_some_and(|i| i.switch);
+        if refused && !last_refused {
+            warn!("arming refused: turn the arm switch off and lower the throttle first");
+        }
+        last_refused = refused;
 
         if !last_armed && armed {
             info!("ARMED");
@@ -261,7 +272,7 @@ pub async fn run<'a, D>(
         // a stick dip below 5% mid-flight kills all attitude authority
         // dropping this early return would let
         // THROTTLE_MIN idle the motors from arm instead. means armed always = spinning
-        if ctrl.throttle < 0.05 {
+        if ctrl.throttle < MIN_THROTTLE {
             motors.turn_off().await;
             continue;
         }

@@ -257,9 +257,9 @@ dependencies = [
 
 [[package]]
 name = "idsp"
-version = "0.22.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f39b0a3e0ddda4ddf1d78dc7134084aaac43577b87cce1de587767972092a24d"
+checksum = "d8197f07e4f3d79ffb74b81a4fb29fa80dbd512a4c1f1961b9fd0c5760513ffd"
 dependencies = [
  "dsp-fixedpoint",
  "dsp-process",
@@ -501,9 +501,9 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uf-ahrs"
-version = "0.2.2"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c201e17cb7408e8bdfece1902a601428d169135706bcfbc5265645beab0143dd"
+checksum = "b53cc7f8ce843235479d6890a2d3669760e718aeb5937bd9afbbc886115f15f2"
 dependencies = [
  "idsp",
  "libm",

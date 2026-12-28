@@ -3,6 +3,23 @@ name = "libreflight"
 version = "0.1.0"
 edition = "2024"
 
+# no std on the board, so there's no test harness to build
+[lib]
+test = false
+doctest = false
+bench = false
+
+# every new board needs a block like these
+[[bin]]
+name = "libre_fc"
+test = false
+bench = false
+
+[[bin]]
+name = "mini_zero"
+test = false
+bench = false
+
 [dependencies]
 embassy-executor = { version = "0.10", features = [
     "defmt",
@@ -22,16 +39,16 @@ embassy-rp = { version = "0.10", features = [
 ] }
 embedded-hal-async = "1.0"
 embedded-hal-bus = { version = "0.3", features = ["async", "defmt-03"] }
-embassy-dshot = { version = "0.3", features = ["rp2350", "defmt"] }
-embassy-sync = "0.8.0"
+embassy-dshot = { version = "0.5.1", features = ["rp235xa", "defmt"] }
+embassy-sync = "0.9.0"
 
 defmt = "1"
 # disable-blocking-mode: probe-rs puts RTT into blocking mode by default, so a print blocks the
 # target until the host drains the buffer. this will stall the flight loop
-defmt-rtt = { version = "1", features = ["disable-blocking-mode"] }
+defmt-rtt = { version = "1.3.1", features = ["disable-blocking-mode"] }
 crsf = "2"
 cortex-m = { version = "0.7", features = ["inline-asm"] }
-cortex-m-rt = "0.7"
+cortex-m-rt = "0.7.7"
 critical-section = "1"
 icm426xx = { version = "0.4", features = ["async", "defmt"] }
 libm = "0.2.16"
@@ -41,7 +58,7 @@ nalgebra = { version = "0.35", default-features = false, features = [
 panic-probe = { version = "1", features = ["print-defmt"] }
 static_cell = "2"
 
-libs = { path = "../libs", default-features = false }
+libs = { path = "../firmware-libs", default-features = false }
 
 [features]
 default = []

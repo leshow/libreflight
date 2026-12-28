@@ -1,10 +1,19 @@
 use defmt::info;
+use embassy_rp::spi::Config as SpiConfig;
 use embassy_time::Delay;
 use embedded_hal_async::spi::SpiDevice;
 use icm426xx::{Config, ICM42688, OutputDataRate};
 use nalgebra::Vector3;
 
 use libs::flight::sensors::ImuRead;
+
+/// spi settings for the ICM42688
+pub fn spi_config() -> SpiConfig {
+    let mut config = SpiConfig::default();
+    // 3MHz, under ICM42688's 24MHz SPI ceiling
+    config.frequency = 3_000_000;
+    config
+}
 
 pub struct Sensor<D> {
     driver: D,
