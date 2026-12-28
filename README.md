@@ -2,7 +2,7 @@
 
 Rust flight controller firmware for the RP2350, built on embassy. WIP, the PID gains are untuned.
 
-Aims to run on the [libreFC](https://github.com/leshow/libreFC) board.
+Aims to run on the [libreFC](https://github.com/leshow/libreFC) board & [libreESC](https://github.com/leshow/libreESC)
 
 - `firmware/` - RP2350 firmware, see its [README](firmware/README.md)
 - `firmware-libs/` - hardware independent flight code (fusion, PID, mixer), testable on the host
