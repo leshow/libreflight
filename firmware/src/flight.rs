@@ -35,12 +35,10 @@ mod vals {
     // quad to chase drift
     pub const ANGLE_P_YAW: f32 = 0.0;
 
-    // inner loop - only P is live for the first test. D and I come in one at a time, in that
-    // order, once the previous term is confirmed stable. INTEGRAL_LIMIT/LEAK below stay
-    // inert while their Ki is 0 - both only ever shape the accumulator's value, and Ki=0
-    // zeroes that value's contribution to the output regardless
+    // inner loop gains, all untuned. tune P first, then D, then I.
+    // INTEGRAL_LIMIT does nothing on an axis while its Ki is 0
     pub const RATE_KP_ROLL_PITCH: f32 = 0.08;
-    pub const RATE_KI_ROLL_PITCH: f32 = 1.1; // was 0.3
+    pub const RATE_KI_ROLL_PITCH: f32 = 0.0; // off until P and D are tuned
     pub const RATE_KD_ROLL_PITCH: f32 = 0.001; // was 0.001
 
     pub const RATE_KP_YAW: f32 = 0.1; // flix 0.3 was set to 0.2
@@ -50,8 +48,8 @@ mod vals {
     pub const INTEGRAL_LIMIT: f32 = 0.3;
 
     // outer loop angle error deadband - a resting tilt under this is mounting tolerance subtracts the band rather than clamping to it, so there's
-    // no discontinuity in commanded rate right at the edge. roll/pitch only: yaw can't wind up
-    // (rate_ki_yaw = 0) and has its own heading-hold handling already
+    // no discontinuity in commanded rate right at the edge. roll/pitch only: yaw has its
+    // own heading-hold handling already
     #[allow(dead_code)] // see the commented-out deadband in the angle loop
     pub const ANGLE_DEADBAND_RAD: f32 = 0.5 * fusion::DEG_TO_RAD;
 }
