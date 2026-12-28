@@ -8,6 +8,7 @@ Aims to run on the [libreFC](https://github.com/leshow/libreFC) board.
 - `firmware-libs/` - hardware independent flight code (fusion, PID, mixer), testable on the host
 
 ```sh
+git submodule update --init # our embassy-dshot fork
 cd firmware && cargo build --release
 cd firmware-libs && cargo test
 ```

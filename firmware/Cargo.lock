@@ -458,8 +458,6 @@ checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 [[package]]
 name = "embassy-dshot"
 version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ffc67f0605fbe21e104e8ef736a1579fd0dbce05c0c89ade499bb11b49ba1df"
 dependencies = [
  "defmt 1.1.1",
  "dshot-frame",

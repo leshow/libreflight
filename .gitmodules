@@ -1,0 +1,4 @@
+[submodule "third_party/embassy-dshot"]
+	path = third_party/embassy-dshot
+	url = https://github.com/leshow/embassy-dshot
+	branch = command-telemetry-bit
