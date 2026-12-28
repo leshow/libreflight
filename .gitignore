@@ -1,0 +1,4 @@
+**/target/
+firmware/logs/
+benchlog*.txt
+.claude/

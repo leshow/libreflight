@@ -3,7 +3,7 @@
 set -eu
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
-elf="${1:-$script_dir/../target/thumbv8m.main-none-eabihf/release/brushless_rp2350}"
+elf="${1:-$script_dir/../target/thumbv8m.main-none-eabihf/release/libreflight}"
 
 if [ ! -f "$elf" ]; then
     echo "error: elf not found at $elf - build it first, or pass the right path as an argument" >&2

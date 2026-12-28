@@ -16,6 +16,6 @@ uf-ahrs = "0.2.1"
 icm20948-rs = { version = "0.2.3", features = ["dmp"] }
 
 [features]
-# no default here - firmware/ground_control forward their own default selection
+# no default here - dependents pick what they need
 telemetry = []
 telemetry-verbose = ["telemetry"]

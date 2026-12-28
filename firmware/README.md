@@ -1,11 +1,11 @@
 # brushless mini quad on RP2350 (WIP)
 
-Brushless follow-up to the main [esp32-s3 quad](../README.md) - same overall goal, different everything else. Individual ESCs instead of MOSFET-driven brushed motors, RP2350 instead of ESP32-S3, plain `rustup`/stable instead of the Xtensa toolchain, icm42688 IMU and happymodel EP2 radio instead of wifi.
+Brushless follow-up to the main [esp32-s3 quad](https://github.com/leshow/embassy_drone) - same overall goal, different everything else. Individual ESCs instead of MOSFET-driven brushed motors, RP2350 instead of ESP32-S3, plain `rustup`/stable instead of the Xtensa toolchain, icm42688 IMU and happymodel EP2 radio instead of wifi.
 
 Currently, everything is basically function but it's not been properly PID tuned. It runs fully off battery, all 4 motors spin via dshot, EP2 binds to transmitter and decodes control packets (radiomaster pocket) -- on core 2, IMU fusion and motor mixing on core 1. The sensor ODR is set to 1khz and logs confirm we are able to easily hit that target.
 
-![drone frame](/brushless_rp2350/images/front.png)
-![drone frame](/brushless_rp2350/images/side.png)
+![drone frame](images/front.png)
+![drone frame](images/side.png)
 
 ## Parts list (planned)
 
@@ -42,10 +42,10 @@ All grounds - battery, ESCs, RP2350, EP2, boost converter - share one common ref
 
 ## Building
 
-Standalone crate, not part of the root workspace - needs its own `stable` + `thumbv8m.main-none-eabihf` toolchain instead of the root's Xtensa `esp` channel.
+Standalone crate, uses the `stable` toolchain with the `thumbv8m.main-none-eabihf` target.
 
 ```sh
-cd brushless_rp2350
+cd firmware
 cargo build --release
 ```
 
@@ -79,4 +79,4 @@ For a Raspberry Pi Debug Probe or other CMSIS-DAP-compatible probe:
 5. Raspberry Pi Debug Probes need firmware ≥2.2.0 for `probe-rs` to talk to them (older units commonly ship below that). Update via the [debugprobe releases page](https://github.com/raspberrypi/debugprobe/releases/latest): hold the probe's own BOOTSEL button while plugging it into USB, then copy `debugprobe.uf2` onto the mounted drive.
 6. Sanity check before flashing: `probe-rs list` should show the probe.
 
-See `.cargo/config.toml` for the alias definitions and notes on why the toolchain/tooling differs from the rest of the repo.
+See `.cargo/config.toml` for the alias definitions.
