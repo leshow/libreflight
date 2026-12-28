@@ -1,4 +1,8 @@
-use crate::{CtrlRx, motors::Motors};
+use crate::{
+    CtrlRx,
+    config::{self, WantedRx},
+    motors::{Flight, Motors},
+};
 use defmt::{debug, error, info, warn};
 use embassy_rp::gpio::Input;
 use embassy_time::{Duration, Instant};
@@ -106,11 +110,13 @@ mod util {
     }
 }
 
+/// Flies the quad, returns when the app asks for config mode while disarmed
 pub async fn run<'a, D>(
     mut sensor: crate::imu::Sensor<icm426xx::ICM42688<D, icm426xx::Ready>>,
-    mut motors: Motors<'a>,
+    motors: &mut Motors<'a, Flight>,
     mut int1: Input<'static>,
     mut rx: CtrlRx<'a>,
+    wanted: &mut WantedRx<'a>,
 ) where
     D: embedded_hal_async::spi::SpiDevice,
     D::Error: defmt::Format,
@@ -245,6 +251,9 @@ pub async fn run<'a, D>(
         // lag in the attitude estimate the moment it does arm
         let Some((ctrl, _)) = controls.filter(|_| armed) else {
             motors.turn_off().await;
+            if config::wanted(wanted) {
+                return;
+            }
             continue;
         };
 

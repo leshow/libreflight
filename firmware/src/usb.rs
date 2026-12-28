@@ -3,6 +3,7 @@
 use defmt::warn;
 use embassy_futures::join::join;
 use embassy_rp::{peripherals::USB, usb::Driver};
+use embassy_time::Instant;
 use embassy_usb::{
     Builder, Config,
     class::cdc_acm::{CdcAcmClass, State},
@@ -10,6 +11,8 @@ use embassy_usb::{
 };
 use protocol::{BadFrame, Decoder, MAX_FRAME, ToFc, ToHost};
 use static_cell::StaticCell;
+
+use crate::config::{MODE, Mode, WANTED};
 
 /// usb driver a board has to provide
 pub type UsbDriver = Driver<'static, USB>;
@@ -54,6 +57,7 @@ pub(crate) async fn run(driver: UsbDriver, board: &'static str) {
 
 // answers requests until the connection resets
 async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
+    let wanted = WANTED.sender();
     let mut decoder = Decoder::default();
     let mut packet = [0; PACKET];
     loop {
@@ -69,6 +73,16 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                     };
                     send(serial, &hello).await?;
                 }
+                Ok(ToFc::Config) => {
+                    wanted.send((Mode::Config, Instant::now()));
+                    let answer = match MODE.try_get() {
+                        Some(Mode::Config) => ToHost::Config,
+                        // the flight loop picks this up if it's disarmed, the app asks again
+                        _ => ToHost::Busy,
+                    };
+                    send(serial, &answer).await?;
+                }
+                Ok(ToFc::Reboot) => wanted.send((Mode::Flight, Instant::now())),
                 Err(BadFrame) => warn!("usb: bad frame"),
             }
         }

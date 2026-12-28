@@ -6,9 +6,3 @@ edition = "2024"
 [dependencies]
 postcard = { version = "1.2", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
-
-# only for the hello example
-[dev-dependencies]
-serialport = "4.10"
-tracing = "0.1"
-tracing-subscriber = "0.3"

@@ -6,6 +6,8 @@ Aims to run on the [libreFC](https://github.com/leshow/libreFC) board.
 
 - `firmware/` - RP2350 firmware, see its [README](firmware/README.md)
 - `firmware-libs/` - hardware independent flight code (fusion, PID, mixer), testable on the host
+- `protocol/` - messages between the firmware and the configurator
+- `configurator/` - desktop app for setting up a board, `cargo run` in there starts it
 
 ```sh
 git submodule update --init # our embassy-dshot fork

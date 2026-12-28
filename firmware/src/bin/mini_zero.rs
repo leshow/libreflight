@@ -8,6 +8,7 @@ use embassy_rp::{
     spi::Spi,
     uart::UartRx,
     usb::Driver,
+    watchdog::Watchdog,
 };
 use embedded_hal_bus::spi::ExclusiveDevice;
 use libreflight::{Board, Dshot, imu, motors, radio};
@@ -24,6 +25,7 @@ async fn main(_spawner: Spawner) {
         radio,
         motors,
         usb,
+        system,
     } = Pins::new(embassy_rp::init(Default::default()));
 
     let spi = Spi::new(
@@ -51,6 +53,7 @@ async fn main(_spawner: Spawner) {
             motors.rr,
             motors::DSHOT_SPEED,
         ),
+        watchdog: Watchdog::new(system.watchdog),
         core1: radio.core1,
         radio: move || UartRx::new(radio.uart, radio.rx, Irqs, radio.dma, radio::uart_config()),
         usb: move || Driver::new(usb.usb, Irqs),

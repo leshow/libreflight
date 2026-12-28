@@ -10,6 +10,7 @@ use embassy_rp::{
     multicore::{Stack, spawn_core1},
     peripherals::CORE1,
     uart::{Async, UartRx},
+    watchdog::Watchdog,
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch};
 use embassy_time::Instant;
@@ -19,6 +20,7 @@ use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
 mod bench;
+mod config;
 mod flight;
 pub mod imu;
 pub mod motors;
@@ -29,6 +31,7 @@ mod usb;
 pub use motors::Dshot;
 pub use usb::UsbDriver;
 
+use config::Mode;
 use imu::Sensor;
 use motors::Motors;
 use radio::{CONTROLS, Controls};
@@ -71,6 +74,8 @@ pub struct Board<D, R, U> {
     pub int1: Input<'static>,
     /// esc outputs, in fl, fr, rl, rr order
     pub dshot: Dshot,
+    /// reboots the board when leaving config mode
+    pub watchdog: Watchdog,
     /// core the radio and usb run on
     pub core1: Peri<'static, CORE1>,
     /// builds the receiver uart. called on core1, because embassy enables the uart interrupt on
@@ -118,21 +123,26 @@ where
         },
     );
     let rx = CONTROLS.receiver().expect("failed to create receiver");
+    let mut wanted = config::WANTED
+        .receiver()
+        .expect("failed to create receiver");
 
     // motors first
-    let motors = Motors::init(board.dshot).await;
+    let mut motors = Motors::init(board.dshot).await;
 
-    let mut sensor = match Sensor::init(board.imu).await {
-        Ok(icm) => icm,
-        Err(e) => {
-            error!("ICM42688 init failed: {}", e);
-            // TODO: should this panic?
-            return;
+    match Sensor::init(board.imu).await {
+        Ok(mut sensor) => {
+            // flush whatever backlog built up since init
+            if let Err(e) = sensor.reset_fifo().await {
+                error!("ICM42688 reset_fifo failed: {}", e);
+            }
+            flight::run(sensor, &mut motors, board.int1, rx, &mut wanted).await;
         }
-    };
-    // flush whatever backlog built up since init
-    if let Err(e) = sensor.reset_fifo().await {
-        error!("ICM42688 reset_fifo failed: {}", e);
+        Err(e) => {
+            // can't fly, but the app should still be able to connect
+            error!("ICM42688 init failed: {}", e);
+            wanted.get_and(|(mode, _)| *mode == Mode::Config).await;
+        }
     }
-    flight::run(sensor, motors, board.int1, rx).await;
+    config::run(motors.into_config(), wanted, board.watchdog).await
 }

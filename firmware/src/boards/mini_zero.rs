@@ -33,6 +33,9 @@ libreflight::pins! {
     usb: Usb {
         usb: USB,
     }
+    system: System {
+        watchdog: WATCHDOG,
+    }
 }
 
 // keep these in step with the uart, dma, pio and usb picked above

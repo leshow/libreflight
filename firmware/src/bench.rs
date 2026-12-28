@@ -8,7 +8,10 @@ use libs::flight::{
     sensors::ImuRead,
 };
 
-use crate::{imu::Sensor, motors::Motors};
+use crate::{
+    imu::Sensor,
+    motors::{Flight, Motors},
+};
 
 // live fusion dump
 // it can be piped into `visualizer` the same way the esp32-s3 project does:
@@ -56,7 +59,7 @@ pub async fn visualize<D>(
 // outputting once configured), DShot frames are one-shot pushes to the PIO FIFO - nothing
 // repeats on its own, so every phase (including the hold) has to keep calling set_motors at a
 // steady rate or the ESCs will fail-safe
-pub async fn test_dshot(mut motors: Motors<'static>) {
+pub async fn test_dshot(mut motors: Motors<'static, Flight>) {
     // Motors::set_motors takes normalized [0.0, 1.0], not raw DShot 0-1999 values
     const TARGET_THROTTLE: f32 = 0.2; // ~20%, same bench-spin level as the Oneshot125 test
     const RAMP_STEPS: u32 = 100;

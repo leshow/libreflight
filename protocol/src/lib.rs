@@ -5,7 +5,7 @@
 use postcard::accumulator::{CobsAccumulator, FeedResult};
 use serde::{Deserialize, Serialize};
 
-/// bump this whenever a message changes shape
+/// once this is released, bump it whenever a message changes shape
 pub const VERSION: u8 = 1;
 
 /// largest encoded message, including framing
@@ -16,6 +16,10 @@ pub const MAX_FRAME: usize = 64;
 pub enum ToFc {
     /// ask who's there
     Hello,
+    /// go into config mode, or stay in it. the board leaves if this stops coming
+    Config,
+    /// done, reboot into flight mode
+    Reboot,
 }
 
 /// Sent by the flight controller
@@ -29,6 +33,10 @@ pub enum ToHost<'a> {
         board: &'a str,
         firmware: &'a str,
     },
+    /// answer to [`ToFc::Config`], we're in config mode
+    Config,
+    /// answer to [`ToFc::Config`], can't go into config mode right now. armed or still starting
+    Busy,
 }
 
 /// Encodes a message into `buf`, none if it doesn't fit
