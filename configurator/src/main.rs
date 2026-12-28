@@ -1,0 +1,26 @@
+//! desktop app for setting up a libreflight board
+
+mod app;
+mod link;
+mod theme;
+
+use eframe::egui::ViewportBuilder;
+
+fn main() -> eframe::Result {
+    tracing_subscriber::fmt::init();
+
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_inner_size([960.0, 620.0])
+            .with_min_inner_size([720.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "libreflight",
+        options,
+        Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(app::App::default()))
+        }),
+    )
+}
