@@ -24,8 +24,10 @@ pub mod imu;
 pub mod motors;
 mod pins;
 pub mod radio;
+mod usb;
 
 pub use motors::Dshot;
+pub use usb::UsbDriver;
 
 use imu::Sensor;
 use motors::Motors;
@@ -56,30 +58,35 @@ const THROTTLE_CAP: u8 = {
     }
 };
 
-static mut CORE1_STACK: Stack<4096> = Stack::new();
+static mut CORE1_STACK: Stack<16384> = Stack::new();
 static EX1: StaticCell<Executor> = StaticCell::new();
 
 /// peripherals a board has to provide
-pub struct Board<D, F> {
+pub struct Board<D, R, U> {
+    /// name to show in the configurator
+    pub name: &'static str,
     /// spi device for the ICM42688
     pub imu: D,
     /// data ready pulse from the imu
     pub int1: Input<'static>,
     /// esc outputs, in fl, fr, rl, rr order
     pub dshot: Dshot,
-    /// core the radio runs on
+    /// core the radio and usb run on
     pub core1: Peri<'static, CORE1>,
     /// builds the receiver uart. called on core1, because embassy enables the uart interrupt on
     /// whichever core creates it
-    pub radio: F,
+    pub radio: R,
+    /// builds the usb driver, called on core1 for the same reason
+    pub usb: U,
 }
 
-/// starts the radio on core1 and runs the flight loop on this core
-pub async fn run<D, F>(board: Board<D, F>)
+/// starts the radio and usb on core1 and runs the flight loop on this core
+pub async fn run<D, R, U>(board: Board<D, R, U>)
 where
     D: SpiDevice,
     D::Error: defmt::Format,
-    F: FnOnce() -> UartRx<'static, Async> + Send + 'static,
+    R: FnOnce() -> UartRx<'static, Async> + Send + 'static,
+    U: FnOnce() -> UsbDriver + Send + 'static,
 {
     if cfg!(feature = "test_dshot") {
         bench::test_dshot(Motors::init(board.dshot).await).await;
@@ -94,9 +101,9 @@ where
         return;
     }
 
-    // radio gets core1 to itself - it's the chattiest task here (~250 frames/sec), and this
-    // keeps its uart/dma work off the core running the 1kHz control loop
-    let radio = board.radio;
+    // radio is the chattiest task here (~250 frames/sec), running it on core1 keeps its uart/dma
+    // work off the core running the 1kHz control loop. usb goes there for the same reason
+    let (radio, usb, name) = (board.radio, board.usb, board.name);
     spawn_core1(
         board.core1,
         // SAFETY: we own CORE1, there is only one of it, so this runs once and nothing else
@@ -106,6 +113,7 @@ where
             let ex = EX1.init(Executor::new());
             ex.run(|spawner| {
                 spawner.spawn(radio::read_radio(radio()).expect("failed to run radio"));
+                spawner.spawn(usb::run(usb(), name).expect("failed to run usb"));
             });
         },
     );

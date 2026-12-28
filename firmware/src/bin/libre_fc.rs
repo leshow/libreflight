@@ -7,6 +7,7 @@ use embassy_rp::{
     gpio::{Input, Level, Output, Pull},
     spi::Spi,
     uart::UartRx,
+    usb::Driver,
 };
 use embedded_hal_bus::spi::ExclusiveDevice;
 use libreflight::{Board, Dshot, imu, radio};
@@ -18,7 +19,12 @@ use board::{Irqs, Pins};
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
-    let Pins { imu, radio, motors } = Pins::new(embassy_rp::init(Default::default()));
+    let Pins {
+        imu,
+        radio,
+        motors,
+        usb,
+    } = Pins::new(embassy_rp::init(Default::default()));
 
     let spi = Spi::new(
         imu.spi,
@@ -33,6 +39,7 @@ async fn main(_spawner: Spawner) {
     let cs = Output::new(imu.cs, Level::High);
 
     libreflight::run(Board {
+        name: "libre_fc",
         imu: ExclusiveDevice::new_no_delay(spi, cs).unwrap(),
         int1: Input::new(imu.int1, Pull::None),
         dshot: Dshot::new(
@@ -46,6 +53,7 @@ async fn main(_spawner: Spawner) {
         ),
         core1: radio.core1,
         radio: move || UartRx::new(radio.uart, radio.rx, Irqs, radio.dma, radio::uart_config()),
+        usb: move || Driver::new(usb.usb, Irqs),
     })
     .await;
 }

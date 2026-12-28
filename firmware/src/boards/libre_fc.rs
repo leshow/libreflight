@@ -2,8 +2,8 @@
 
 use embassy_rp::{
     bind_interrupts, dma,
-    peripherals::{DMA_CH0, DMA_CH1, DMA_CH2, PIO0, UART1},
-    pio, uart,
+    peripherals::{DMA_CH0, DMA_CH1, DMA_CH2, PIO0, UART1, USB},
+    pio, uart, usb,
 };
 
 // motor pads M1-M4 are gpio 10-13. this order comes from the betaflight config in the libreFC
@@ -33,11 +33,15 @@ libreflight::pins! {
         rl: PIN_13,
         rr: PIN_12,
     }
+    usb: Usb {
+        usb: USB,
+    }
 }
 
-// keep these in step with the uart, dma and pio picked above
+// keep these in step with the uart, dma, pio and usb picked above
 bind_interrupts!(pub struct Irqs {
     UART1_IRQ => uart::InterruptHandler<UART1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>, dma::InterruptHandler<DMA_CH2>;
+    USBCTRL_IRQ => usb::InterruptHandler<USB>;
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
 });

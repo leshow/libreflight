@@ -2,8 +2,8 @@
 
 use embassy_rp::{
     bind_interrupts, dma,
-    peripherals::{DMA_CH0, DMA_CH1, DMA_CH2, PIO0, UART0},
-    pio, uart,
+    peripherals::{DMA_CH0, DMA_CH1, DMA_CH2, PIO0, UART0, USB},
+    pio, uart, usb,
 };
 
 libreflight::pins! {
@@ -30,11 +30,15 @@ libreflight::pins! {
         rl: PIN_12,
         rr: PIN_13,
     }
+    usb: Usb {
+        usb: USB,
+    }
 }
 
-// keep these in step with the uart, dma and pio picked above
+// keep these in step with the uart, dma, pio and usb picked above
 bind_interrupts!(pub struct Irqs {
     UART0_IRQ => uart::InterruptHandler<UART0>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>, dma::InterruptHandler<DMA_CH2>;
+    USBCTRL_IRQ => usb::InterruptHandler<USB>;
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
 });
