@@ -4,6 +4,8 @@ use defmt::info;
 use embassy_dshot::{Command, DshotPioAsync, DshotSpeed, rp::DshotPio};
 use embassy_rp::peripherals::PIO0;
 use embassy_time::Duration;
+use embassy_time::Timer;
+use protocol::{Direction, Layout, Pad};
 
 /// dshot driver for four motors
 pub type Dshot = DshotPio<'static, 4, PIO0>;
@@ -30,19 +32,12 @@ pub struct Flight;
 /// motors only spin one at a time, slowly, for setting up a board
 pub struct Config;
 
-/// one motor, in the order dshot sends them
-#[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
-pub enum Motor {
-    FrontLeft,
-    FrontRight,
-    RearLeft,
-    RearRight,
-}
-
 /// Four motors. `M` is [`Flight`] or [`Config`] and decides what they're allowed to do
 pub struct Motors<'a, M> {
     dshot: DshotPio<'a, 4, PIO0>,
     mode: PhantomData<M>,
+    lanes: Layout,
+    layout: Layout,
 }
 
 impl<'a, M> Motors<'a, M> {
@@ -55,6 +50,8 @@ impl<'a, M> Motors<'a, M> {
 
         Self {
             dshot,
+            lanes: Layout::MINI,
+            layout: Layout::MINI,
             mode: PhantomData,
         }
     }
@@ -69,10 +66,25 @@ impl<'a, M> Motors<'a, M> {
 }
 
 impl<'a> Motors<'a, Flight> {
+    pub fn configure(&mut self, lanes: Layout, layout: Layout) {
+        self.lanes = lanes;
+        self.layout = layout;
+    }
+
+    pub fn yaw(&self, torque: f32) -> f32 {
+        if self.layout.props_out {
+            -torque
+        } else {
+            torque
+        }
+    }
+
     /// Switches to config mode. There's no way back on purpose, that takes a reboot
     pub fn into_config(self) -> Motors<'a, Config> {
         Motors {
             dshot: self.dshot,
+            lanes: self.lanes,
+            layout: self.layout,
             mode: PhantomData,
         }
     }
@@ -85,18 +97,55 @@ impl<'a> Motors<'a, Flight> {
             (v.clamp(0.0, 1.0) * (THROTTLE_MAX - THROTTLE_MIN) as f32) as u16 + THROTTLE_MIN
         };
         let values = [scale(fl), scale(fr), scale(rl), scale(rr)];
-        self.dshot.throttle_async(values).await.unwrap();
+        self.dshot
+            .throttle_async(self.layout.route(self.lanes, values))
+            .await
+            .unwrap();
         values
     }
 }
 
 impl Motors<'_, Config> {
-    /// Spins one motor at idle speed and stops the rest. Like the others it has to be called
-    /// every tick, call `turn_off` to stop
-    pub async fn spin(&mut self, motor: Motor) {
-        let mut values = [RAW_STOP; 4];
-        values[motor as usize] = RAW_THROTTLE + THROTTLE_MIN;
-        // only fails above 2047, this is far below
-        self.dshot.command_async(values).await.unwrap();
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    async fn one(&mut self, pad: Pad, value: u16) {
+        let frame = self
+            .lanes
+            .pads
+            .map(|p| if p == pad { value } else { RAW_STOP });
+        if self.dshot.command_async(frame).await.is_err() {
+            self.turn_off().await;
+        }
+    }
+
+    pub async fn spin(&mut self, pad: Pad) {
+        self.one(pad, RAW_THROTTLE + THROTTLE_MIN).await;
+    }
+
+    // bluejay counts repeats after the first frame
+    async fn repeat(&mut self, pad: Pad, command: u16) {
+        for _ in 0..10 {
+            self.one(pad, command).await;
+            Timer::after_millis(1).await;
+        }
+        self.turn_off().await;
+    }
+
+    pub async fn direction(&mut self, pad: Pad, direction: Direction) {
+        self.repeat(
+            pad,
+            match direction {
+                Direction::Normal => 7,
+                Direction::Reversed => 8,
+            },
+        )
+        .await;
+    }
+
+    pub async fn save_direction(&mut self, pad: Pad) {
+        self.repeat(pad, 12).await;
+        Timer::after_millis(50).await;
     }
 }

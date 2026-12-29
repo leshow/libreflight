@@ -51,6 +51,45 @@ One binary per board. Pins live in `src/boards/`, wiring them up happens in `src
 
 Flash the binary that matches your board, the wrong one can drive pins against other outputs. On libreFC, check the motor order with props off.
 
+## Motors tab
+
+The normal `mini_zero` build supports USB motor setup with no IMU or receiver.
+Start the app with `cargo run` in `configurator/`, connect and select **Motors**.
+Use matching builds. Older protocol v1 firmware only supports Setup.
+
+1. Remove propellers and secure the motors. Keep ESC power disconnected
+   while wiring. Power the Mini over USB. Wire GP10, GP11, GP12 and GP13 to
+   libreESC inputs 1, 2, 3 and 4 respectively and connect common ground.
+   Power the ESC separately at its battery pads within its rated range.
+2. Select a circle, acknowledge propeller removal and hold **Hold to spin**.
+   Only the selected output receives idle throttle. Release to stop. Escape,
+   leaving the tab and focus loss also cancel the test. The board cuts the
+   command after 200 ms without a fresh hold or 2 s per press.
+3. Looking down with the nose forward, assign the observed pad to each
+   corner. Picking an occupied pad swaps the two assignments. For libreESC
+   v0.2 with signals on the left, expect 2, 1, 4, 3 in FL, FR, RL, RR order.
+   The Mini starts with 1, 2, 3, 4 to preserve its original wiring.
+4. Props in/out selects target arrows and the flight mixer's yaw sign.
+   Check each actual rotation by sight. Wait for a complete stop before
+   **Normal** or **Reverse**. These set Bluejay's direction relative to the
+   motor wiring. Test again, then **Save direction to ESC** on that pad.
+   DShot300 sends commands without readback. Power cycle and verify.
+5. **Save layout and yaw** writes the board's settings. Disconnect to reboot
+   and check the layout and motor order again with props removed.
+
+### Layout storage
+
+Two 4 KiB sectors at offsets 0x1FE000 and 0x1FF000 alternate on explicit
+saves. Records include the board type, generation and CRC. The latest valid
+record wins, with the original pin order as the fallback. A full erase clears
+the settings. Keep these sectors free of other data.
+
+The RP2354A build enables this storage by default. On a Mini, verify the
+installed flash is at least 2 MiB and those sectors are free before enabling
+it with `cargo flash-usb --bin mini_zero --features mini_flash_2m`. Without
+that feature, layout edits stay in the app. Individual spin tests and Bluejay
+direction saves work with either build.
+
 ## Arming
 
 The arm switch has to be seen off once after boot, and the throttle has to be low. Losing the radio for 500ms disarms, and the throttle has to be low again to re-arm.

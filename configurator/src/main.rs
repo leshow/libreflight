@@ -2,6 +2,7 @@
 
 mod app;
 mod link;
+mod motors;
 mod theme;
 
 use eframe::egui::ViewportBuilder;

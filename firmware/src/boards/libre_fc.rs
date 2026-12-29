@@ -38,6 +38,7 @@ libreflight::pins! {
     }
     system: System {
         watchdog: WATCHDOG,
+        flash: FLASH,
     }
 }
 

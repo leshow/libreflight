@@ -3,16 +3,25 @@
 use defmt::warn;
 use embassy_futures::join::join;
 use embassy_rp::{peripherals::USB, usb::Driver};
-use embassy_time::Instant;
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
+use embassy_time::{Duration, Instant, with_timeout};
 use embassy_usb::{
     Builder, Config,
     class::cdc_acm::{CdcAcmClass, State},
     driver::EndpointError,
 };
-use protocol::{BadFrame, Decoder, MAX_FRAME, ToFc, ToHost};
+use protocol::{BadFrame, Decoder, Edit, MAX_FRAME, Outcome, Spin, ToFc, ToHost};
 use static_cell::StaticCell;
 
-use crate::config::{MODE, Mode, WANTED};
+use crate::config::{LAYOUT, MODE, Mode, WANTED};
+
+pub(crate) static SPIN: Signal<CriticalSectionRawMutex, (Spin, Instant)> = Signal::new();
+pub(crate) static EDIT: Signal<CriticalSectionRawMutex, (Edit, Instant)> = Signal::new();
+pub(crate) static RESULT: Signal<CriticalSectionRawMutex, Outcome> = Signal::new();
+
+fn stop() {
+    SPIN.signal((Spin::Stop, Instant::now()));
+}
 
 /// usb driver a board has to provide
 pub type UsbDriver = Driver<'static, USB>;
@@ -50,6 +59,7 @@ pub(crate) async fn run(driver: UsbDriver, board: &'static str) {
             serial.wait_connection().await;
             // unplugging only makes this wait, it returns when usb gets plugged in again
             let _ = answer(&mut serial, board).await;
+            stop();
         }
     };
     join(usb.run(), serve).await;
@@ -58,6 +68,8 @@ pub(crate) async fn run(driver: UsbDriver, board: &'static str) {
 // answers requests until the connection resets
 async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
     let wanted = WANTED.sender();
+    let mut enabled = false;
+    let mut last_edit = None;
     let mut decoder = Decoder::default();
     let mut packet = [0; PACKET];
     loop {
@@ -66,6 +78,9 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
         while let Some(msg) = decoder.decode(&mut input) {
             match msg {
                 Ok(ToFc::Hello) => {
+                    stop();
+                    enabled = false;
+                    last_edit = None;
                     let hello = ToHost::Hello {
                         msgv: protocol::VERSION,
                         board,
@@ -82,8 +97,51 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                     };
                     send(serial, &answer).await?;
                 }
-                Ok(ToFc::Reboot) => wanted.send((Mode::Flight, Instant::now())),
-                Err(BadFrame) => warn!("usb: bad frame"),
+                Ok(ToFc::Reboot) => {
+                    stop();
+                    enabled = false;
+                    wanted.send((Mode::Flight, Instant::now()));
+                }
+                Ok(ToFc::GetLayout) => {
+                    stop();
+                    if let Some((layout, can_save)) = LAYOUT
+                        .try_get()
+                        .filter(|_| MODE.try_get() == Some(Mode::Config))
+                    {
+                        enabled = true;
+                        send(serial, &ToHost::Layout { layout, can_save }).await?;
+                    } else {
+                        send(serial, &ToHost::Busy).await?;
+                    }
+                }
+                Ok(ToFc::Spin(spin)) => {
+                    if enabled && MODE.try_get() == Some(Mode::Config) {
+                        SPIN.signal((spin, Instant::now()));
+                    }
+                }
+                Ok(ToFc::Edit { id, edit }) => {
+                    let outcome = if !enabled || MODE.try_get() != Some(Mode::Config) {
+                        Outcome::Rejected
+                    } else if let Some((_, result)) = last_edit.filter(|(prev, _)| *prev == id) {
+                        result
+                    } else {
+                        RESULT.reset();
+                        EDIT.signal((edit, Instant::now()));
+                        let Ok(result) =
+                            with_timeout(Duration::from_millis(800), RESULT.wait()).await
+                        else {
+                            stop();
+                            return Err(EndpointError::Disabled);
+                        };
+                        last_edit = Some((id, result));
+                        result
+                    };
+                    send(serial, &ToHost::Edited { id, outcome }).await?;
+                }
+                Err(BadFrame) => {
+                    stop();
+                    warn!("usb: bad frame");
+                }
             }
         }
     }

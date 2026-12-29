@@ -40,23 +40,26 @@ async fn main(_spawner: Spawner) {
     );
     let cs = Output::new(imu.cs, Level::High);
 
-    libreflight::run(Board {
-        name: "mini_zero",
-        imu: ExclusiveDevice::new_no_delay(spi, cs).unwrap(),
-        int1: Input::new(imu.int1, Pull::None),
-        dshot: Dshot::new(
-            motors.pio,
-            Irqs,
-            motors.fl,
-            motors.fr,
-            motors.rl,
-            motors.rr,
-            motors::DSHOT_SPEED,
-        ),
-        watchdog: Watchdog::new(system.watchdog),
-        core1: radio.core1,
-        radio: move || UartRx::new(radio.uart, radio.rx, Irqs, radio.dma, radio::uart_config()),
-        usb: move || Driver::new(usb.usb, Irqs),
-    })
+    libreflight::run(
+        Board {
+            name: "mini_zero",
+            imu: ExclusiveDevice::new_no_delay(spi, cs).unwrap(),
+            int1: Input::new(imu.int1, Pull::None),
+            dshot: Dshot::new(
+                motors.pio,
+                Irqs,
+                motors.fl,
+                motors.fr,
+                motors.rl,
+                motors.rr,
+                motors::DSHOT_SPEED,
+            ),
+            watchdog: Watchdog::new(system.watchdog),
+            core1: radio.core1,
+            radio: move || UartRx::new(radio.uart, radio.rx, Irqs, radio.dma, radio::uart_config()),
+            usb: move || Driver::new(usb.usb, Irqs),
+        },
+        libreflight::Flash::mini_zero(system.flash),
+    )
     .await;
 }

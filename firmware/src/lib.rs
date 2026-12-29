@@ -13,7 +13,7 @@ use embassy_rp::{
     watchdog::Watchdog,
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch};
-use embassy_time::Instant;
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_hal_async::spi::SpiDevice;
 use static_cell::StaticCell;
 
@@ -21,17 +21,19 @@ use {defmt_rtt as _, panic_probe as _};
 
 mod bench;
 mod config;
+mod flash;
 mod flight;
 pub mod imu;
 pub mod motors;
 mod pins;
 pub mod radio;
+mod setup;
 mod usb;
 
+pub use flash::Flash;
 pub use motors::Dshot;
 pub use usb::UsbDriver;
 
-use config::Mode;
 use imu::Sensor;
 use motors::Motors;
 use radio::{CONTROLS, Controls};
@@ -86,18 +88,13 @@ pub struct Board<D, R, U> {
 }
 
 /// starts the radio and usb on core1 and runs the flight loop on this core
-pub async fn run<D, R, U>(board: Board<D, R, U>)
+pub async fn run<D, R, U>(board: Board<D, R, U>, flash: Flash)
 where
     D: SpiDevice,
     D::Error: defmt::Format,
     R: FnOnce() -> UartRx<'static, Async> + Send + 'static,
     U: FnOnce() -> UsbDriver + Send + 'static,
 {
-    if cfg!(feature = "test_dshot") {
-        bench::test_dshot(Motors::init(board.dshot).await).await;
-        return;
-    }
-
     if cfg!(feature = "visualize") {
         match Sensor::init(board.imu).await {
             Ok(icm) => bench::visualize(icm, board.int1).await,
@@ -130,19 +127,23 @@ where
     // motors first
     let mut motors = Motors::init(board.dshot).await;
 
-    match Sensor::init(board.imu).await {
-        Ok(mut sensor) => {
-            // flush whatever backlog built up since init
-            if let Err(e) = sensor.reset_fifo().await {
-                error!("ICM42688 reset_fifo failed: {}", e);
+    motors.configure(flash.lanes(), flash.layout());
+    if !config::wanted(&mut wanted) {
+        match with_timeout(Duration::from_millis(500), Sensor::init(board.imu)).await {
+            Ok(Ok(mut sensor)) => {
+                if let Err(e) = sensor.reset_fifo().await {
+                    error!("ICM42688 reset_fifo failed: {}", e);
+                }
+                flight::run(sensor, &mut motors, board.int1, rx, &mut wanted).await;
             }
-            flight::run(sensor, &mut motors, board.int1, rx, &mut wanted).await;
-        }
-        Err(e) => {
-            // can't fly, but the app should still be able to connect
-            error!("ICM42688 init failed: {}", e);
-            wanted.get_and(|(mode, _)| *mode == Mode::Config).await;
+            Ok(Err(e)) => error!("ICM42688 init failed: {}", e),
+            Err(_) => error!("ICM42688 timeout"),
         }
     }
-    config::run(motors.into_config(), wanted, board.watchdog).await
+    // a bare mini can still serve the configurator
+    while !config::wanted(&mut wanted) {
+        motors.turn_off().await;
+        Timer::after_millis(1).await;
+    }
+    config::run(motors.into_config(), wanted, board.watchdog, flash).await
 }

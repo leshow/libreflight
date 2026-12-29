@@ -68,8 +68,8 @@ protocol = { path = "../protocol" }
 
 [features]
 default = []
+mini_flash_2m = []
 test_oneshot = []
-test_dshot = []
 visualize = []
 
 [profile.release]

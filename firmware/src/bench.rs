@@ -1,17 +1,14 @@
-//! bench tools, picked with the `visualize` and `test_dshot` features
+//! imu visualization
 
 use defmt::{error, info};
 use embassy_rp::gpio::Input;
-use embassy_time::{Instant, Timer};
+use embassy_time::Instant;
 use libs::flight::{
     fusion::{FusionBuilder, RAD_TO_DEG},
     sensors::ImuRead,
 };
 
-use crate::{
-    imu::Sensor,
-    motors::{Flight, Motors},
-};
+use crate::imu::Sensor;
 
 // live fusion dump
 // it can be piped into `visualizer` the same way the esp32-s3 project does:
@@ -52,129 +49,3 @@ pub async fn visualize<D>(
         }
     }
 }
-
-// bench spin, driven through the real Motors abstraction
-// (motors.rs) instead of raw pwm slices - each motor gets its own independent PIO state
-// machine. Motors::init already arms; unlike PWM (a free-running hardware counter that keeps
-// outputting once configured), DShot frames are one-shot pushes to the PIO FIFO - nothing
-// repeats on its own, so every phase (including the hold) has to keep calling set_motors at a
-// steady rate or the ESCs will fail-safe
-pub async fn test_dshot(mut motors: Motors<'static, Flight>) {
-    // Motors::set_motors takes normalized [0.0, 1.0], not raw DShot 0-1999 values
-    const TARGET_THROTTLE: f32 = 0.2; // ~20%, same bench-spin level as the Oneshot125 test
-    const RAMP_STEPS: u32 = 100;
-    const HOLD_ITERATIONS: u32 = 100; // 100 * 20ms = 2s
-    const STEP_DELAY_MS: u64 = 20;
-
-    // straight to target instead of ramping - diagnostic for whether the staggered start seen
-    // during the ramp is just different motors crossing their own spin-up threshold at
-    // different points along it, rather than a real per-channel timing difference
-    info!("jumping straight to bench spin, no ramp");
-    motors
-        .set_motors(
-            TARGET_THROTTLE,
-            TARGET_THROTTLE,
-            TARGET_THROTTLE,
-            TARGET_THROTTLE,
-        )
-        .await;
-
-    info!("holding bench spin");
-    for _ in 0..HOLD_ITERATIONS {
-        motors
-            .set_motors(
-                TARGET_THROTTLE,
-                TARGET_THROTTLE,
-                TARGET_THROTTLE,
-                TARGET_THROTTLE,
-            )
-            .await;
-        Timer::after_millis(STEP_DELAY_MS).await;
-    }
-
-    info!("ramping down to idle");
-    for i in (0..=RAMP_STEPS).rev() {
-        let t = TARGET_THROTTLE * (i as f32 / RAMP_STEPS as f32);
-        motors.set_motors(t, t, t, t).await;
-        Timer::after_millis(STEP_DELAY_MS).await;
-    }
-
-    motors.turn_off().await;
-    info!("done, motors stopped");
-}
-
-// dead oneshot125 code. dshot is better :)
-// #[cfg(feature = "test_oneshot")]
-// {
-//     let mut config = PwmConfig::default();
-//     // RP2350 default sys clock is 150MHz - divider 150 makes 1 tick = 1us,
-//     // top 299 makes one period 300us (~3.3kHz refresh) under
-//     // Oneshot125's ~4kHz ceiling
-//     config.divider = 150u8.into();
-//     config.top = 299;
-//     config.compare_a = ARM_US;
-//     config.compare_b = ARM_US;
-
-//     test_oneshot(
-//         p.PWM_SLICE5,
-//         p.PIN_10,
-//         p.PIN_11,
-//         p.PWM_SLICE6,
-//         p.PIN_12,
-//         p.PIN_13,
-//         config,
-//     )
-//     .await;
-// }
-// Oneshot125 ESC convention: much faster refresh than standard PWM, pulse width in microseconds
-// const ARM_US: u16 = 125;
-// const BENCH_SPIN_US: u16 = 150; // 20% throttle: 125 + 0.20 * (250 - 125)
-// min + (percent * (max - min))
-
-// async fn test_oneshot(
-//     slice_a: Peri<'static, PWM_SLICE5>,
-//     pin_10: Peri<'static, MotorFl>,
-//     pin_11: Peri<'static, MotorFr>,
-//     slice_b: Peri<'static, PWM_SLICE6>,
-//     pin_12: Peri<'static, MotorRl>,
-//     pin_13: Peri<'static, MotorRr>,
-//     mut config: PwmConfig,
-// ) {
-//     // gpio 10/11 on pwm_slice5
-//     let mut esc_fl_fr = Pwm::new_output_ab(slice_a, pin_10, pin_11, config.clone());
-//     // gpio 12/13 are on pwm slice 6 - PIN_12 is hardware-fixed as channel A, PIN_13 as
-//     // channel B (must be passed in that order), so compare_a controls GPIO12 (RL) and
-//     // compare_b controls GPIO13 (RR)
-//     let mut esc_rl_rr = Pwm::new_output_ab(slice_b, pin_12, pin_13, config.clone());
-
-//     info!("arming ESCs, holding min throttle");
-//     Timer::after_secs(2).await;
-
-//     // straight to target instead of ramping - PWM's a free-running hardware counter, so unlike
-//     // DShot there's no failsafe-timeout concern either way; this matches what the direct-jump
-//     // DShot test already confirmed: the staggered start seen during a slow ramp was just
-//     // different motors crossing their own spin-up threshold at different points along it
-//     info!("jumping straight to bench spin, no ramp");
-//     config.compare_a = BENCH_SPIN_US;
-//     config.compare_b = BENCH_SPIN_US;
-//     esc_fl_fr.set_config(&config);
-//     esc_rl_rr.set_config(&config);
-
-//     info!("holding bench spin");
-//     Timer::after_secs(2).await;
-
-//     info!("ramping down to idle");
-//     for us in (ARM_US..=BENCH_SPIN_US).rev() {
-//         config.compare_a = us;
-//         config.compare_b = us;
-//         esc_fl_fr.set_config(&config);
-//         esc_rl_rr.set_config(&config);
-//         Timer::after_millis(100).await;
-//     }
-
-//     config.compare_a = ARM_US;
-//     config.compare_b = ARM_US;
-//     esc_fl_fr.set_config(&config);
-//     esc_rl_rr.set_config(&config);
-//     info!("done, idling at min throttle");
-// }

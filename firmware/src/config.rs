@@ -9,7 +9,15 @@ use embassy_sync::{
 };
 use embassy_time::{Duration, Instant, Timer};
 
-use crate::motors::{Config, Motors};
+use crate::{
+    Flash,
+    motors::{Config, Motors},
+    setup::Control,
+    usb,
+};
+use protocol::{Edit, Layout, Outcome};
+
+pub(crate) static LAYOUT: Watch<CriticalSectionRawMutex, (Layout, bool), 0> = Watch::new();
 
 /// the app asks every 100ms, so this long without a word means it's gone
 const APP_TIMEOUT: Duration = Duration::from_secs(1);
@@ -34,23 +42,60 @@ pub(crate) fn wanted(rx: &mut WantedRx) -> bool {
         .is_some_and(|(mode, at)| mode == Mode::Config && at.elapsed() < APP_TIMEOUT)
 }
 
-/// Keeps the motors stopped until the app is done or goes quiet, then reboots
 pub(crate) async fn run(
     mut motors: Motors<'_, Config>,
     mut rx: WantedRx<'_>,
     mut watchdog: Watchdog,
+    mut flash: Flash,
 ) -> ! {
     info!("config mode");
+    let mut motor_test = Control::default();
+    usb::SPIN.reset();
+    LAYOUT.sender().send((motors.layout(), flash.can_save()));
     MODE.sender().send(Mode::Config);
 
     while wanted(&mut rx) {
-        motors.turn_off().await;
+        let request = usb::SPIN
+            .try_take()
+            .map(|(spin, at)| (spin, at.as_millis()));
+        let now = Instant::now().as_millis();
+        if let Some(pad) = motor_test.active_pad(now, request) {
+            motors.spin(pad).await;
+        } else {
+            motors.turn_off().await;
+        }
+        if let Some((edit, at)) = usb::EDIT.try_take() {
+            let result = if !motor_test.can_edit(now) || at.elapsed() >= Duration::from_millis(200)
+            {
+                Outcome::Rejected
+            } else {
+                match edit {
+                    Edit::SetDirection { pad, direction } => {
+                        motors.direction(pad, direction).await;
+                        Outcome::SentToEsc
+                    }
+                    Edit::SaveDirection(pad) => {
+                        motors.save_direction(pad).await;
+                        Outcome::SentToEsc
+                    }
+                    Edit::SaveLayout(layout) if layout.valid() => {
+                        if flash.save(layout) {
+                            LAYOUT.sender().send((layout, flash.can_save()));
+                            Outcome::LayoutSaved
+                        } else {
+                            Outcome::StorageError
+                        }
+                    }
+                    Edit::SaveLayout(_) => Outcome::Rejected,
+                }
+            };
+            usb::RESULT.signal(result);
+        }
         Timer::after_millis(1).await;
     }
-
-    info!("leaving config mode, rebooting");
+    motors.turn_off().await;
+    MODE.sender().send(Mode::Flight);
     watchdog.trigger_reset();
-    // takes a moment to kick in
     loop {
         cortex_m::asm::wfe();
     }

@@ -9,7 +9,8 @@ use eframe::egui::{
 use serialport::{SerialPortType, UsbPortInfo};
 
 use crate::{
-    link::{Board, Event, Link},
+    link::{self, Board, Event, Link, MotorReply},
+    motors::Motors,
     theme,
 };
 
@@ -46,9 +47,75 @@ impl Port {
 enum State {
     #[default]
     Disconnected,
-    Connecting,
-    Connected(Board),
+    Connecting(Link),
+    Connected(Box<Session>),
     Failed(String),
+}
+
+struct Session {
+    board: Board,
+    link: Link,
+    motors: Option<MotorTab>,
+}
+
+struct MotorTab {
+    panel: Motors,
+    selected: Tab,
+}
+
+#[derive(PartialEq, Eq)]
+enum Tab {
+    Setup,
+    Motors,
+}
+
+impl Session {
+    fn reply(&mut self, reply: MotorReply) {
+        match reply {
+            MotorReply::Layout { layout, can_save } => {
+                self.motors = Some(MotorTab {
+                    panel: Motors::new(layout, can_save),
+                    selected: Tab::Setup,
+                });
+            }
+            MotorReply::Edited { id, outcome } => {
+                if let Some(tab) = &mut self.motors {
+                    tab.panel.edited(id, outcome)
+                }
+            }
+        }
+    }
+}
+
+impl State {
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::Closed(reason) => *self = Self::Failed(reason),
+            Event::Connected(board) => {
+                *self = match std::mem::take(self) {
+                    Self::Connecting(link) => Self::Connected(Box::new(Session {
+                        board,
+                        link,
+                        motors: None,
+                    })),
+                    state => state,
+                };
+            }
+            Event::Motors(reply) => {
+                if let Self::Connected(session) = self {
+                    session.reply(reply);
+                }
+            }
+        }
+    }
+
+    fn link(&self) -> Option<&Link> {
+        match self {
+            Self::Connecting(link) => Some(link),
+            Self::Connected(session) => Some(&session.link),
+            Self::Disconnected | Self::Failed(_) => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -57,14 +124,12 @@ pub struct App {
     ports_checked: Option<Instant>,
     selected: Option<String>,
     state: State,
-    // INVARIANT: only set while connecting or connected
-    link: Option<Link>,
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_link();
-        if self.link.is_none() {
+        if self.state.link().is_none() {
             self.refresh_ports();
             ctx.request_repaint_after(PORT_REFRESH);
         }
@@ -100,21 +165,12 @@ impl eframe::App for App {
 impl App {
     fn connect(&mut self, port: String, ctx: &Context) {
         let ctx = ctx.clone();
-        self.link = Some(Link::open(port, move || ctx.request_repaint()));
-        self.state = State::Connecting;
-    }
-
-    fn disconnect(&mut self, state: State) {
-        self.link = None;
-        self.state = state;
+        self.state = State::Connecting(link::run(port, move || ctx.request_repaint()));
     }
 
     fn poll_link(&mut self) {
-        while let Some(event) = self.link.as_ref().and_then(Link::next_event) {
-            match event {
-                Event::Connected(board) => self.state = State::Connected(board),
-                Event::Closed(reason) => self.disconnect(State::Failed(reason)),
-            }
+        while let Some(event) = self.state.link().and_then(Link::next_event) {
+            self.state.handle(event);
         }
     }
 
@@ -147,8 +203,11 @@ impl App {
     fn status(&self, ui: &Ui) -> (Color32, String) {
         match &self.state {
             State::Disconnected => (ui.visuals().weak_text_color(), "not connected".into()),
-            State::Connecting => (theme::CONNECTING, "connecting...".into()),
-            State::Connected(board) => (theme::CONNECTED, format!("connected to {}", board.name)),
+            State::Connecting(_) => (theme::CONNECTING, "connecting...".into()),
+            State::Connected(session) => (
+                theme::CONNECTED,
+                format!("connected to {}", session.board.name),
+            ),
             State::Failed(reason) => (theme::ERROR, reason.clone()),
         }
     }
@@ -171,19 +230,19 @@ impl App {
     }
 
     fn connect_button(&mut self, ui: &mut Ui) {
-        let (text, color) = match &self.link {
+        let (text, color) = match self.state.link() {
             Some(_) => ("disconnect", theme::DISCONNECT_BUTTON),
             None => ("connect", theme::CONNECT_BUTTON),
         };
         let button = Button::new(theme::bold(text).color(Color32::WHITE))
             .fill(color)
             .min_size(CONNECT_SIZE);
-        let enabled = self.link.is_some() || self.selected.is_some();
+        let enabled = self.state.link().is_some() || self.selected.is_some();
         if !ui.add_enabled(enabled, button).clicked() {
             return;
         }
-        if self.link.is_some() {
-            self.disconnect(State::Disconnected);
+        if self.state.link().is_some() {
+            self.state = State::Disconnected;
         } else if let Some(port) = self.selected.clone() {
             self.connect(port, ui.ctx());
         }
@@ -200,7 +259,7 @@ impl App {
             None => "pick a port",
         };
         // can't switch while connected
-        ui.add_enabled_ui(self.link.is_none(), |ui| {
+        ui.add_enabled_ui(self.state.link().is_none(), |ui| {
             let combo = ComboBox::from_id_salt("port")
                 .width(PORT_PICKER_WIDTH)
                 .selected_text(text)
@@ -216,24 +275,45 @@ impl App {
         });
     }
 
-    fn tabs(&self, ui: &mut Ui) {
-        let connected = matches!(self.state, State::Connected(_));
+    fn tabs(&mut self, ui: &mut Ui) {
         let size = vec2(ui.available_width(), TAB_HEIGHT);
-        let setup = Button::selectable(connected, "Setup").min_size(size);
-        ui.add_enabled(connected, setup);
-        // the firmware can't do these yet
-        for name in ["Sensors", "Motors"] {
-            let soon = RichText::new("soon").small();
-            let tab = Button::selectable(false, name).right_text(soon);
-            ui.add_enabled(false, tab.min_size(size));
+        let tab = |name, selected| Button::selectable(selected, name).min_size(size);
+        let connected = matches!(self.state, State::Connected(_));
+        let controls = match &mut self.state {
+            State::Connected(session) => session.motors.as_mut().map(|m| (m, &session.link)),
+            _ => None,
+        };
+        let active = controls
+            .as_ref()
+            .is_some_and(|(m, _)| m.selected == Tab::Motors);
+        let setup = ui.add_enabled(connected, tab("Setup", connected && !active));
+        let soon = RichText::new("soon").small();
+        ui.add_enabled(false, tab("Sensors", false).right_text(soon));
+        let motors = ui.add_enabled(controls.is_some(), tab("Motors", active));
+        if let Some((m, link)) = controls {
+            if setup.clicked() && active {
+                m.panel.stop(link);
+                m.selected = Tab::Setup;
+            } else if motors.clicked() {
+                m.selected = Tab::Motors;
+            }
         }
     }
 
-    fn content(&self, ui: &mut Ui) {
-        let State::Connected(board) = &self.state else {
+    fn content(&mut self, ui: &mut Ui) {
+        let State::Connected(session) = &mut self.state else {
             welcome(ui);
             return;
         };
+        if let Some(MotorTab {
+            selected: Tab::Motors,
+            panel,
+        }) = &mut session.motors
+        {
+            panel.show(ui, &session.link);
+            return;
+        }
+        let board = &session.board;
         ui.heading("Setup");
         ui.horizontal_wrapped(|ui| {
             theme::card(ui, "Board", |ui| {
@@ -270,4 +350,30 @@ fn rows(ui: &mut Ui, rows: &[(&str, &str)]) {
             ui.end_row();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_connected_preserves_the_motor_tab() {
+        let mut state = State::Connecting(link::run("/dev/not-a-port".into(), || {}));
+        let connected = Event::Connected(Board {
+            name: "mini_zero".into(),
+            firmware: "test".into(),
+        });
+        let layout = Event::Motors(MotorReply::Layout {
+            layout: protocol::Layout::MINI,
+            can_save: false,
+        });
+        state.handle(layout.clone());
+        assert!(matches!(state, State::Connecting(_)));
+        state.handle(connected.clone());
+        state.handle(layout);
+        state.handle(connected);
+        assert!(matches!(&state, State::Connected(session) if session.motors.is_some()));
+        state.handle(Event::Closed("disconnected".into()));
+        assert!(matches!(state, State::Failed(_)));
+    }
 }

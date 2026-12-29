@@ -6,12 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use protocol::{BadFrame, Decoder, MAX_FRAME, ToFc, ToHost};
+use protocol::{BadFrame, Decoder, Edit, Layout, MAX_FRAME, Outcome, Spin, ToFc, ToHost};
 use serialport::SerialPort;
 use tracing::{info, warn};
 
 /// how often to ask the board to stay in config mode, it reboots after a second without
 const ASK_EVERY: Duration = Duration::from_millis(100);
+const MAX_REQUEST_AGE: Duration = Duration::from_millis(100);
+const MAX_HEARTBEAT_AGE: Duration = Duration::from_millis(250);
 /// how long to wait for the answer we want
 const GIVE_UP: Duration = Duration::from_secs(3);
 
@@ -27,41 +29,58 @@ pub struct Board {
 pub enum Event {
     /// the board is in config mode
     Connected(Board),
+    Motors(MotorReply),
     /// link is gone, with the reason. nothing comes after this
     Closed(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotorReply {
+    Layout { layout: Layout, can_save: bool },
+    Edited { id: u32, outcome: Outcome },
+}
+
+enum Command {
+    Spin(Spin),
+    Edit { id: u32, edit: Edit },
+}
+
+type Request = (Instant, Command);
+
 /// An open link, dropping it disconnects
 pub struct Link {
     events: Receiver<Event>,
-    // the thread stops once this is dropped
-    _stop: Sender<()>,
+    requests: Sender<Request>,
+}
+
+/// Connects to the board on serial port `path`. `wake` gets called after every event
+pub fn run<F: Fn() + Send + 'static>(path: String, wake: F) -> Link {
+    let (tx, events) = channel();
+    let (requests, incoming) = channel();
+    std::thread::spawn(move || {
+        info!(path, "connecting");
+        let send = |event| {
+            if tx.send(event).is_ok() {
+                wake();
+            }
+        };
+        if let Err(reason) = exchange(&path, &incoming, &send) {
+            warn!(path, reason, "link closed");
+            send(Event::Closed(reason));
+        }
+    });
+    Link { events, requests }
 }
 
 impl Link {
-    /// Connects to the board on serial port `path`. `wake` gets called after every event
-    pub fn open<F: Fn() + Send + 'static>(path: String, wake: F) -> Self {
-        let (tx, events) = channel();
-        let (stop_tx, stop) = channel();
-        std::thread::spawn(move || {
-            info!(path, "connecting");
-            let tx_send = |event| {
-                // fails when the link was dropped, stop covers that
-                let _ = tx.send(event);
-                wake();
-            };
-            match run(&path, &stop, &tx_send) {
-                Ok(()) => info!(path, "disconnected"),
-                Err(reason) => {
-                    warn!(path, reason, "link closed");
-                    tx_send(Event::Closed(reason));
-                }
-            }
-        });
-        Self {
-            events,
-            _stop: stop_tx,
-        }
+    pub fn spin(&self, spin: Spin) {
+        let _ = self.requests.send((Instant::now(), Command::Spin(spin)));
+    }
+
+    pub fn edit(&self, id: u32, edit: Edit) {
+        let _ = self
+            .requests
+            .send((Instant::now(), Command::Edit { id, edit }));
     }
 
     /// The next event, none if nothing happened since the last call
@@ -79,8 +98,14 @@ struct Serial {
 impl Serial {
     fn open(path: &str) -> io::Result<Self> {
         // usb serial ignores the baud rate
-        let port = serialport::new(path, 115_200)
-            .timeout(Duration::from_millis(100))
+        // macos ptys do not support the baud rate ioctl
+        let baud = if cfg!(all(test, target_os = "macos")) {
+            0
+        } else {
+            115_200
+        };
+        let port = serialport::new(path, baud)
+            .timeout(Duration::from_millis(10))
             .open()?;
         Ok(Self {
             port: BufReader::new(port),
@@ -91,8 +116,8 @@ impl Serial {
     fn send(&mut self, msg: &ToFc) -> io::Result<()> {
         let mut buf = [0; MAX_FRAME];
         let bytes = protocol::encode(msg, &mut buf).ok_or(ErrorKind::InvalidInput)?;
-        self.port.get_mut().write_all(bytes)?;
-        self.port.get_mut().flush()
+        // unbuffered writes. tcdrain can block the watchdog on a stalled port
+        self.port.get_mut().write_all(bytes)
     }
 
     /// The next message, none if there isn't a whole one yet
@@ -115,56 +140,168 @@ impl Serial {
     }
 }
 
-// runs until the link gets dropped, fails if the board goes away
-fn run<F: Fn(Event)>(path: &str, stop: &Receiver<()>, send: &F) -> Result<(), String> {
-    let lost = |e| format!("lost the board: {e}");
-    let mut serial = Serial::open(path).map_err(|e| format!("can't open {path}: {e}"))?;
+enum Phase {
+    Hello,
+    Entering(Board),
+    Setup,
+    Motors,
+    Editing { id: u32, since: Instant },
+}
 
-    // says hello until the board answers, then keeps asking for config mode
-    let mut ask = ToFc::Hello;
-    let mut waiting_for = "no answer, is this a libreflight board?";
-    let mut asked: Option<Instant> = None;
-    let mut answered = Instant::now();
-    let mut board = None;
+struct Connection {
+    phase: Phase,
+    answered: Instant,
+}
 
-    while stop.try_recv() != Err(TryRecvError::Disconnected) {
-        if asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
-            serial.send(&ask).map_err(lost)?;
-            asked = Some(Instant::now());
-        }
-        match serial.recv().map_err(lost)? {
-            Some(ToHost::Hello {
-                msgv,
-                board: name,
-                firmware,
-            }) if ask == ToFc::Hello => {
-                check_version(msgv)?;
-                info!(name, firmware, "board answered");
-                board = Some(Board {
-                    name: name.into(),
-                    firmware: firmware.into(),
-                });
-                ask = ToFc::Config;
-                waiting_for = "board is busy, disarm it and try again";
-                answered = Instant::now();
-            }
-            Some(ToHost::Config) => {
-                // only the first one is news
-                if let Some(board) = board.take() {
-                    info!("in config mode");
-                    send(Event::Connected(board));
-                    waiting_for = "board stopped answering";
-                }
-                answered = Instant::now();
-            }
-            // busy, a late hello, or nothing yet
-            _ => {}
-        }
-        if answered.elapsed() > GIVE_UP {
-            return Err(waiting_for.into());
+impl Connection {
+    fn heartbeat(&self) -> ToFc {
+        if matches!(self.phase, Phase::Hello) {
+            ToFc::Hello
+        } else {
+            ToFc::Config
         }
     }
-    serial.send(&ToFc::Reboot).map_err(lost)
+
+    fn check_timeout(&self) -> Result<(), String> {
+        if let Phase::Editing { since, .. } = self.phase
+            && since.elapsed() > Duration::from_secs(1)
+        {
+            return Err("motor edit timed out, verify before retrying".into());
+        }
+        if self.answered.elapsed() <= GIVE_UP {
+            return Ok(());
+        }
+        Err(match self.phase {
+            Phase::Hello => "no answer, is this a libreflight board?",
+            Phase::Entering(_) => "board is busy, disarm it and try again",
+            _ => "board stopped answering",
+        }
+        .into())
+    }
+
+    fn receive(&mut self, msg: ToHost<'_>) -> Result<Option<Event>, String> {
+        match (&self.phase, msg) {
+            (
+                Phase::Hello,
+                ToHost::Hello {
+                    msgv,
+                    board,
+                    firmware,
+                },
+            ) => {
+                check_version(msgv)?;
+                self.phase = Phase::Entering(Board {
+                    name: board.into(),
+                    firmware: firmware.into(),
+                });
+                self.answered = Instant::now();
+            }
+            (Phase::Hello, _) => {}
+            (phase, ToHost::Config) => {
+                self.answered = Instant::now();
+                if let Phase::Entering(board) = phase {
+                    let event = Event::Connected(board.clone());
+                    self.phase = Phase::Setup;
+                    return Ok(Some(event));
+                }
+            }
+            (Phase::Setup, ToHost::Layout { layout, can_save }) if layout.valid() => {
+                self.phase = Phase::Motors;
+                return Ok(Some(Event::Motors(MotorReply::Layout { layout, can_save })));
+            }
+            (Phase::Editing { id: expected, .. }, ToHost::Edited { id, outcome })
+                if id == *expected =>
+            {
+                self.phase = Phase::Motors;
+                return Ok(Some(Event::Motors(MotorReply::Edited { id, outcome })));
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn command(&mut self, (sent, cmd): Request) -> Result<ToFc, u32> {
+        let ready = matches!(self.phase, Phase::Motors)
+            && sent.elapsed() < MAX_REQUEST_AGE
+            && self.answered.elapsed() < MAX_HEARTBEAT_AGE;
+        match cmd {
+            Command::Edit { id, edit } if ready => {
+                self.phase = Phase::Editing {
+                    id,
+                    since: Instant::now(),
+                };
+                Ok(ToFc::Edit { id, edit })
+            }
+            Command::Edit { id, .. } => Err(id),
+            Command::Spin(spin) => Ok(ToFc::Spin(if ready { spin } else { Spin::Stop })),
+        }
+    }
+}
+
+fn reject(id: u32) -> Event {
+    Event::Motors(MotorReply::Edited {
+        id,
+        outcome: Outcome::Rejected,
+    })
+}
+
+// drain buffered holds so a stalled window cannot replay them
+fn latest<F: Fn(Event)>(
+    incoming: &Receiver<Request>,
+    send: &F,
+) -> Result<Option<Request>, TryRecvError> {
+    let mut request = None;
+    loop {
+        match incoming.try_recv() {
+            Ok(next) => {
+                if let Some((_, Command::Edit { id, .. })) = request.replace(next) {
+                    send(reject(id))
+                }
+            }
+            Err(TryRecvError::Empty) => return Ok(request),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn exchange<F: Fn(Event)>(
+    path: &str,
+    incoming: &Receiver<Request>,
+    send: &F,
+) -> Result<(), String> {
+    let mut port = Serial::open(path).map_err(|e| format!("can't open {path}: {e}"))?;
+    let mut connection = Connection {
+        phase: Phase::Hello,
+        answered: Instant::now(),
+    };
+    let mut asked: Option<Instant> = None;
+    let lost = |e| format!("lost the board: {e}");
+
+    while let Ok(request) = latest(incoming, send) {
+        connection.check_timeout()?;
+        if let Some(request) = request {
+            match connection.command(request) {
+                Ok(msg) => port.send(&msg).map_err(lost)?,
+                Err(id) => send(reject(id)),
+            }
+        }
+        if asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
+            port.send(&connection.heartbeat()).map_err(lost)?;
+            asked = Some(Instant::now());
+        }
+        if let Some(msg) = port.recv().map_err(lost)?
+            && let Some(event) = connection.receive(msg)?
+        {
+            if matches!(event, Event::Connected(_)) {
+                port.send(&ToFc::GetLayout).map_err(lost)?;
+            }
+            send(event);
+        }
+    }
+    if matches!(connection.phase, Phase::Motors | Phase::Editing { .. }) {
+        port.send(&ToFc::Spin(Spin::Stop)).map_err(lost)?;
+    }
+    port.send(&ToFc::Reboot).map_err(lost)
 }
 
 fn check_version(msgv: u8) -> Result<(), String> {
@@ -180,6 +317,7 @@ fn check_version(msgv: u8) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link;
     use std::io::Read;
 
     fn next(link: &Link) -> Event {
@@ -188,7 +326,7 @@ mod tests {
 
     #[test]
     fn missing_port_closes_with_a_reason() {
-        let link = Link::open("/dev/not-a-port".into(), || {});
+        let link = link::run("/dev/not-a-port".into(), || {});
         assert!(matches!(next(&link), Event::Closed(reason) if reason.contains("not-a-port")));
     }
 
@@ -196,6 +334,70 @@ mod tests {
     fn rejects_other_protocol_versions() {
         assert!(check_version(protocol::VERSION).is_ok());
         assert!(check_version(protocol::VERSION + 1).is_err());
+    }
+
+    #[test]
+    fn motor_commands_require_a_valid_layout_and_fresh_link() {
+        let mut conn = Connection {
+            phase: Phase::Hello,
+            answered: Instant::now(),
+        };
+        let layout = ToHost::Layout {
+            layout: Layout::MINI,
+            can_save: false,
+        };
+        let spin = Spin::Hold {
+            pad: protocol::Pad::One,
+            press: 1,
+        };
+        let request = || (Instant::now(), Command::Spin(spin));
+        assert_eq!(conn.receive(ToHost::Config).unwrap(), None);
+        assert_eq!(conn.receive(layout).unwrap(), None);
+        assert_eq!(conn.heartbeat(), ToFc::Hello);
+        conn.phase = Phase::Setup;
+        assert_eq!(conn.command(request()), Ok(ToFc::Spin(Spin::Stop)));
+        let invalid = Layout {
+            pads: [protocol::Pad::One; 4],
+            props_out: false,
+        };
+        assert_eq!(
+            conn.receive(ToHost::Layout {
+                layout: invalid,
+                can_save: true
+            })
+            .unwrap(),
+            None
+        );
+        assert!(matches!(conn.phase, Phase::Setup));
+        conn.receive(layout).unwrap();
+        assert_eq!(conn.command(request()), Ok(ToFc::Spin(spin)));
+        assert_eq!(
+            conn.command((Instant::now() - MAX_REQUEST_AGE, Command::Spin(spin))),
+            Ok(ToFc::Spin(Spin::Stop))
+        );
+        conn.answered = Instant::now() - Duration::from_millis(300);
+        assert_eq!(conn.command(request()), Ok(ToFc::Spin(Spin::Stop)));
+    }
+
+    #[test]
+    fn only_matching_acknowledgement_unlocks_commands() {
+        let mut conn = Connection {
+            phase: Phase::Motors,
+            answered: Instant::now(),
+        };
+        let edit = Edit::SaveDirection(protocol::Pad::One);
+        let request = |id| (Instant::now(), Command::Edit { id, edit });
+        assert_eq!(conn.command(request(4)), Ok(ToFc::Edit { id: 4, edit }));
+        assert_eq!(conn.command(request(5)), Err(5));
+        let reply = |id| ToHost::Edited {
+            id,
+            outcome: Outcome::SentToEsc,
+        };
+        assert_eq!(conn.receive(reply(3)).unwrap(), None);
+        assert_eq!(conn.receive(ToHost::Config).unwrap(), None);
+        assert!(matches!(conn.phase, Phase::Editing { id: 4, .. }));
+        assert!(conn.receive(reply(4)).unwrap().is_some());
+        assert_eq!(conn.command(request(5)), Ok(ToFc::Edit { id: 5, edit }));
     }
 
     // these play the board over a pseudo terminal, so the real serial code runs
@@ -208,7 +410,7 @@ mod tests {
         fn fake_board() -> (TTYPort, TTYPort, Link) {
             let (mut board, app) = TTYPort::pair().unwrap();
             board.set_timeout(Duration::from_secs(5)).unwrap();
-            let link = Link::open(app.name().unwrap(), || {});
+            let link = link::run(app.name().unwrap(), || {});
             (board, app, link)
         }
 
@@ -257,6 +459,56 @@ mod tests {
             // keeps asking, so the board stays in config mode
             wait_for(&mut board, ToFc::Config);
             drop(link);
+            wait_for(&mut board, ToFc::Reboot);
+        }
+
+        #[test]
+        fn motor_control_over_serial() {
+            let (mut board, _app, link) = fake_board();
+            connect(&mut board, &link);
+            wait_for(&mut board, ToFc::GetLayout);
+            answer(
+                &mut board,
+                ToHost::Layout {
+                    layout: Layout::MINI,
+                    can_save: false,
+                },
+            );
+            assert_eq!(
+                next(&link),
+                Event::Motors(MotorReply::Layout {
+                    layout: Layout::MINI,
+                    can_save: false
+                })
+            );
+            let pad = protocol::Pad::Two;
+            let hold = Spin::Hold { pad, press: 1 };
+            link.spin(hold);
+            wait_for(&mut board, ToFc::Spin(hold));
+            link.spin(Spin::Stop);
+            wait_for(&mut board, ToFc::Spin(Spin::Stop));
+            let edit = Edit::SetDirection {
+                pad,
+                direction: protocol::Direction::Reversed,
+            };
+            link.edit(1, edit);
+            wait_for(&mut board, ToFc::Edit { id: 1, edit });
+            answer(
+                &mut board,
+                ToHost::Edited {
+                    id: 1,
+                    outcome: Outcome::SentToEsc,
+                },
+            );
+            assert_eq!(
+                next(&link),
+                Event::Motors(MotorReply::Edited {
+                    id: 1,
+                    outcome: Outcome::SentToEsc
+                })
+            );
+            drop(link);
+            wait_for(&mut board, ToFc::Spin(Spin::Stop));
             wait_for(&mut board, ToFc::Reboot);
         }
 

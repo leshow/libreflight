@@ -11,6 +11,92 @@ pub const VERSION: u8 = 1;
 /// largest encoded message, including framing
 pub const MAX_FRAME: usize = 64;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pad {
+    One,
+    Two,
+    Three,
+    Four,
+}
+
+impl Pad {
+    pub const ALL: [Self; 4] = [Self::One, Self::Two, Self::Three, Self::Four];
+
+    pub fn number(self) -> u8 {
+        self as u8 + 1
+    }
+}
+
+/// physical pads in front left, front right, rear left, rear right order
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layout {
+    pub pads: [Pad; 4],
+    pub props_out: bool,
+}
+
+impl Layout {
+    pub const MINI: Self = Self {
+        pads: Pad::ALL,
+        props_out: false,
+    };
+    pub const LIBRE: Self = Self {
+        pads: [Pad::Two, Pad::One, Pad::Four, Pad::Three],
+        props_out: false,
+    };
+
+    pub fn valid(self) -> bool {
+        Pad::ALL.iter().all(|pad| self.pads.contains(pad))
+    }
+
+    pub fn assign(&mut self, previous: Pad, next: Pad) {
+        for pad in &mut self.pads {
+            if *pad == previous {
+                *pad = next;
+            } else if *pad == next {
+                *pad = previous;
+            }
+        }
+    }
+
+    /// route mixer outputs into the fixed pio lane order
+    pub fn route<T: Copy + Default>(self, lanes: Self, values: [T; 4]) -> [T; 4] {
+        lanes.pads.map(|pad| {
+            self.pads
+                .into_iter()
+                .zip(values)
+                .find_map(|(p, v)| (p == pad).then_some(v))
+                .unwrap_or_default()
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Spin {
+    Stop,
+    Hold { pad: Pad, press: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direction {
+    Normal,
+    Reversed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Edit {
+    SetDirection { pad: Pad, direction: Direction },
+    SaveDirection(Pad),
+    SaveLayout(Layout),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    Rejected,
+    SentToEsc,
+    LayoutSaved,
+    StorageError,
+}
+
 /// Sent by the configurator
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToFc {
@@ -20,6 +106,12 @@ pub enum ToFc {
     Config,
     /// done, reboot into flight mode
     Reboot,
+    GetLayout,
+    Spin(Spin),
+    Edit {
+        id: u32,
+        edit: Edit,
+    },
 }
 
 /// Sent by the flight controller
@@ -37,6 +129,14 @@ pub enum ToHost<'a> {
     Config,
     /// answer to [`ToFc::Config`], can't go into config mode right now. armed or still starting
     Busy,
+    Layout {
+        layout: Layout,
+        can_save: bool,
+    },
+    Edited {
+        id: u32,
+        outcome: Outcome,
+    },
 }
 
 /// Encodes a message into `buf`, none if it doesn't fit
@@ -133,6 +233,59 @@ mod tests {
                 }
             }
             assert_eq!(decoder.decode(&mut &buf[..len]), Some(Ok(FIRST)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod motor_tests {
+    use super::*;
+
+    #[test]
+    fn physical_pads_are_independent_of_lane_order() {
+        for lanes in [Layout::MINI, Layout::LIBRE] {
+            assert_eq!(lanes.route(lanes, [1, 2, 3, 4]), [1, 2, 3, 4]);
+            for a in Pad::ALL {
+                for b in Pad::ALL {
+                    let mut layout = lanes;
+                    layout.assign(a, b);
+                    assert!(layout.valid());
+                    assert_eq!(
+                        layout.route(lanes, layout.pads.map(Pad::number)),
+                        lanes.pads.map(Pad::number)
+                    );
+                }
+            }
+        }
+        assert!(
+            !Layout {
+                pads: [Pad::One; 4],
+                props_out: false
+            }
+            .valid()
+        );
+    }
+
+    #[test]
+    fn old_requests_keep_their_wire_values() {
+        let mut buf = [0; MAX_FRAME];
+        for (msg, tag) in [(ToFc::Hello, 0), (ToFc::Config, 1), (ToFc::Reboot, 2)] {
+            assert_eq!(postcard::to_slice(&msg, &mut buf).unwrap(), &[tag]);
+        }
+        for msg in [
+            ToFc::GetLayout,
+            ToFc::Spin(Spin::Hold {
+                pad: Pad::Two,
+                press: u32::MAX,
+            }),
+            ToFc::Spin(Spin::Stop),
+            ToFc::Edit {
+                id: u32::MAX,
+                edit: Edit::SaveLayout(Layout::LIBRE),
+            },
+        ] {
+            let mut input = encode(&msg, &mut buf).unwrap();
+            assert_eq!(Decoder::default().decode(&mut input), Some(Ok(msg)));
         }
     }
 }

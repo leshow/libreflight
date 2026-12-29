@@ -1,9 +1,7 @@
 MEMORY {
-    /*
-     * 2 MiB placeholder - this "mini zero" clone's actual flash chip is unconfirmed.
-     * Verify against the board before anything here needs more than 2 MiB.
-     */
-    FLASH : ORIGIN = 0x10000000, LENGTH = 2048K
+    /* last two sectors are alternating settings records */
+    FLASH : ORIGIN = 0x10000000, LENGTH = 2040K
+    SETTINGS : ORIGIN = 0x101FE000, LENGTH = 8K
     /*
      * RP2350 SRAM: 8 banks (SRAM0-7) with a striped mapping, 512K total.
      */
