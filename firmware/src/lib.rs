@@ -4,6 +4,10 @@
 
 use defmt::error;
 use embassy_executor::Executor;
+use embassy_futures::{
+    join::join,
+    select::{Either, select},
+};
 use embassy_rp::{
     Peri,
     gpio::Input,
@@ -13,7 +17,7 @@ use embassy_rp::{
     watchdog::Watchdog,
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch};
-use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embassy_time::{Instant, Timer};
 use embedded_hal_async::spi::SpiDevice;
 use static_cell::StaticCell;
 
@@ -124,26 +128,43 @@ where
         .receiver()
         .expect("failed to create receiver");
 
-    // motors first
-    let mut motors = Motors::init(board.dshot).await;
-
+    let mut int1 = board.int1;
+    let (mut motors, mut state) = join(
+        Motors::init(board.dshot),
+        imu::State::init(board.imu, &mut int1),
+    )
+    .await;
     motors.configure(flash.lanes(), flash.layout());
-    if !config::wanted(&mut wanted) {
-        match with_timeout(Duration::from_millis(500), Sensor::init(board.imu)).await {
-            Ok(Ok(mut sensor)) => {
+
+    // keep sending motor stop through any calibration retries
+    while !config::wanted(&mut wanted) {
+        match state {
+            imu::State::Ready(mut sensor) => {
                 if let Err(e) = sensor.reset_fifo().await {
                     error!("ICM42688 reset_fifo failed: {}", e);
+                    state = imu::State::Missing;
+                    continue;
                 }
-                flight::run(sensor, &mut motors, board.int1, rx, &mut wanted).await;
+                flight::run(sensor, &mut motors, int1, rx, &mut wanted).await;
+                break;
             }
-            Ok(Err(e)) => error!("ICM42688 init failed: {}", e),
-            Err(_) => error!("ICM42688 timeout"),
+            imu::State::Missing => {
+                motors.turn_off().await;
+                Timer::after_millis(1).await;
+            }
+            imu::State::Pending(_) => {
+                let stop = async {
+                    loop {
+                        motors.turn_off().await;
+                        Timer::after_millis(1).await;
+                    }
+                };
+                state = match select(state.calibrate(&mut int1), stop).await {
+                    Either::First(next) => next,
+                    Either::Second(never) => never,
+                };
+            }
         }
-    }
-    // a bare mini can still serve the configurator
-    while !config::wanted(&mut wanted) {
-        motors.turn_off().await;
-        Timer::after_millis(1).await;
     }
     config::run(motors.into_config(), wanted, board.watchdog, flash).await
 }

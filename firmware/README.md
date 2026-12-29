@@ -110,6 +110,13 @@ direction saves work with either build.
 
 ## Arming
 
+Keep the board still at power-up. During ESC initialization, the firmware measures
+gyro bias over 1,250 samples at 1 kHz. It retries a full window if any axis has
+a standard deviation or absolute mean above 2.93 deg/s. Motor stop continues
+during retries. Flight requires a successful calibration. The offsets live in
+RAM until reboot and are subtracted before fusion and rate control. A slow
+steady turn can still be learned as bias. Yaw remains relative.
+
 The arm switch has to be seen off once after boot, and the throttle has to be low. Losing the radio for 500ms disarms, and the throttle has to be low again to re-arm.
 
 ## Building

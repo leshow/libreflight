@@ -8,22 +8,24 @@ use libs::flight::{
     sensors::ImuRead,
 };
 
-use crate::imu::Sensor;
+use crate::imu::{Sensor, State};
 
 // live fusion dump
 // it can be piped into `visualizer` the same way the esp32-s3 project does:
 // `cargo flash-probe --features visualize | (cd ../visualizer && cargo run)`
 //
-// INT1 drives sampling off the data-ready pulse - ICM42688 config default is 200Hz
-// ODR, latched/active-high, and read_sample()'s first SPI byte reads INT_STATUS which clears
-// the latch
 pub async fn visualize<D>(
-    mut imu: Sensor<icm426xx::ICM42688<D, icm426xx::Ready>>,
+    imu: Sensor<icm426xx::ICM42688<D, icm426xx::Ready>>,
     mut int1: Input<'static>,
 ) where
     D: embedded_hal_async::spi::SpiDevice,
     D::Error: defmt::Format,
 {
+    let mut state = State::Pending(imu);
+    while matches!(state, State::Pending(_)) {
+        state = state.calibrate(&mut int1).await;
+    }
+    let State::Ready(mut imu) = state else { return };
     let mut fusion = FusionBuilder::new().icm42688().madgwick().build();
     let mut last = Instant::now();
 

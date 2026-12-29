@@ -1,11 +1,12 @@
 use defmt::info;
+use embassy_rp::gpio::Input;
 use embassy_rp::spi::Config as SpiConfig;
-use embassy_time::Delay;
+use embassy_time::{Delay, Duration, Timer, with_timeout};
 use embedded_hal_async::spi::SpiDevice;
 use icm426xx::{Config, ICM42688, OutputDataRate};
 use nalgebra::Vector3;
 
-use libs::flight::sensors::ImuRead;
+use libs::flight::sensors::{CALIBRATION_SAMPLES, GyroBias, GyroCalibration, ImuRead};
 
 /// spi settings for the ICM42688
 pub fn spi_config() -> SpiConfig {
@@ -37,8 +38,12 @@ where
         Ok(Self { driver })
     }
 
-    /// reset fifo queue and dump output
+    // clear any latched fifo overflow before flushing old samples
     pub async fn reset_fifo(&mut self) -> Result<(), icm426xx::Error<I::Error>> {
+        match self.driver.read_sample().await {
+            Ok(_) | Err(icm426xx::Error::FifoOverflow) => {}
+            Err(e) => return Err(e),
+        }
         self.driver.reset_fifo().await.map_err(icm426xx::Error::Bus)
     }
 }
@@ -58,5 +63,91 @@ impl<I: SpiDevice> ImuRead for Sensor<ICM42688<I, icm426xx::Ready>> {
                 ));
             }
         }
+    }
+}
+
+type Raw<I> = Sensor<ICM42688<I, icm426xx::Ready>>;
+
+pub struct Calibrated<I> {
+    sensor: Raw<I>,
+    bias: GyroBias,
+}
+
+impl<I: SpiDevice> ImuRead for Calibrated<I> {
+    type Error = icm426xx::Error<I::Error>;
+
+    async fn read(&mut self) -> Result<(Vector3<f32>, Vector3<f32>), Self::Error> {
+        let (accel, gyro) = self.sensor.read().await?;
+        Ok((accel, self.bias.correct(gyro)))
+    }
+}
+
+impl<I: SpiDevice> Calibrated<I>
+where
+    I::Error: defmt::Format,
+{
+    pub fn bias(&self) -> GyroBias {
+        self.bias
+    }
+
+    pub async fn reset_fifo(&mut self) -> Result<(), icm426xx::Error<I::Error>> {
+        self.sensor.reset_fifo().await
+    }
+}
+
+pub enum State<I> {
+    Missing,
+    Pending(Raw<I>),
+    Ready(Calibrated<I>),
+}
+
+impl<I: SpiDevice> State<I>
+where
+    I::Error: defmt::Format,
+{
+    pub async fn init(spi: I, int1: &mut Input<'_>) -> Self {
+        match with_timeout(Duration::from_millis(500), Sensor::init(spi)).await {
+            Ok(Ok(sensor)) => {
+                Timer::after_millis(100).await;
+                Self::Pending(sensor).calibrate(int1).await
+            }
+            Ok(Err(e)) => {
+                defmt::error!("ICM42688 init failed: {}", e);
+                Self::Missing
+            }
+            Err(_) => {
+                defmt::error!("ICM42688 timeout");
+                Self::Missing
+            }
+        }
+    }
+
+    // one bounded attempt, so a missing interrupt cannot block config mode
+    pub async fn calibrate(self, int1: &mut Input<'_>) -> Self {
+        let Self::Pending(mut sensor) = self else {
+            return self;
+        };
+        let window = async {
+            sensor.reset_fifo().await?;
+            let mut cal = GyroCalibration::default();
+            for _ in 0..CALIBRATION_SAMPLES {
+                int1.wait_for_high().await;
+                let (_, gyro) = sensor.read().await?;
+                cal.push(gyro);
+            }
+            Ok::<_, icm426xx::Error<I::Error>>(cal.finish())
+        };
+        match with_timeout(Duration::from_millis(1600), window).await {
+            Ok(Ok(Some(bias))) => {
+                let v = bias.offset();
+                info!("gyro bias rad/s: {} {} {}", v.x, v.y, v.z);
+                return Self::Ready(Calibrated { sensor, bias });
+            }
+            Ok(Ok(None)) => defmt::warn!("gyro calibration: keep board still"),
+            Ok(Err(e)) => defmt::error!("gyro calibration failed: {}", e),
+            Err(_) => defmt::error!("gyro calibration timeout"),
+        }
+        Timer::after_millis(50).await;
+        Self::Pending(sensor)
     }
 }

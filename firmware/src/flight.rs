@@ -112,12 +112,13 @@ mod util {
 
 /// Flies the quad, returns when the app asks for config mode while disarmed
 pub async fn run<'a, D>(
-    mut sensor: crate::imu::Sensor<icm426xx::ICM42688<D, icm426xx::Ready>>,
+    mut sensor: crate::imu::Calibrated<D>,
     motors: &mut Motors<'a, Flight>,
     mut int1: Input<'static>,
     mut rx: CtrlRx<'a>,
     wanted: &mut WantedRx<'a>,
-) where
+) -> (crate::imu::Calibrated<D>, Input<'static>)
+where
     D: embedded_hal_async::spi::SpiDevice,
     D::Error: defmt::Format,
 {
@@ -161,7 +162,6 @@ pub async fn run<'a, D>(
     loop {
         int1.wait_for_high().await;
 
-        // gyro still goes in raw - no LPF or bias tracking on it yet unlike esp32s3
         let (accel, gyro) = match sensor.read().await {
             Ok(sample) => sample,
             Err(e) => {
@@ -253,7 +253,7 @@ pub async fn run<'a, D>(
         let Some((ctrl, _)) = controls.filter(|_| armed) else {
             motors.turn_off().await;
             if config::wanted(wanted) {
-                return;
+                return (sensor, int1);
             }
             continue;
         };
