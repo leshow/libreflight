@@ -2,11 +2,13 @@
 
 use std::{
     io::{self, BufRead, BufReader, ErrorKind, Write},
-    sync::mpsc::{Receiver, Sender, TryRecvError, channel},
+    sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_channel},
     time::{Duration, Instant},
 };
 
-use protocol::{BadFrame, Decoder, Edit, Layout, MAX_FRAME, Outcome, Spin, ToFc, ToHost};
+use protocol::{
+    BadFrame, Decoder, Edit, Layout, MAX_FRAME, Outcome, Spin, Telemetry, ToFc, ToHost, Topic,
+};
 use serialport::SerialPort;
 use tracing::{info, warn};
 
@@ -30,6 +32,8 @@ pub enum Event {
     /// the board is in config mode
     Connected(Board),
     Motors(MotorReply),
+    Available(Topic),
+    Sample(Instant, Telemetry),
     /// link is gone, with the reason. nothing comes after this
     Closed(String),
 }
@@ -51,12 +55,14 @@ type Request = (Instant, Command);
 pub struct Link {
     events: Receiver<Event>,
     requests: Sender<Request>,
+    reads: SyncSender<(Instant, Topic)>,
 }
 
 /// Connects to the board on serial port `path`. `wake` gets called after every event
 pub fn run<F: Fn() + Send + 'static>(path: String, wake: F) -> Link {
     let (tx, events) = channel();
     let (requests, incoming) = channel();
+    let (reads, polls) = sync_channel(1);
     std::thread::spawn(move || {
         info!(path, "connecting");
         let send = |event| {
@@ -64,15 +70,24 @@ pub fn run<F: Fn() + Send + 'static>(path: String, wake: F) -> Link {
                 wake();
             }
         };
-        if let Err(reason) = exchange(&path, &incoming, &send) {
+        if let Err(reason) = exchange(&path, &incoming, &polls, &send) {
             warn!(path, reason, "link closed");
             send(Event::Closed(reason));
         }
     });
-    Link { events, requests }
+    Link {
+        events,
+        requests,
+        reads,
+    }
 }
 
 impl Link {
+    // don't queue stale reads or displace a stop command
+    pub fn read(&self, topic: Topic) {
+        let _ = self.reads.try_send((Instant::now(), topic));
+    }
+
     pub fn spin(&self, spin: Spin) {
         let _ = self.requests.send((Instant::now(), Command::Spin(spin)));
     }
@@ -144,7 +159,7 @@ enum Phase {
     Hello,
     Entering(Board),
     Setup,
-    Motors,
+    Ready,
     Editing { id: u32, since: Instant },
 }
 
@@ -206,13 +221,17 @@ impl Connection {
                 }
             }
             (Phase::Setup, ToHost::Layout { layout, can_save }) if layout.valid() => {
-                self.phase = Phase::Motors;
+                self.phase = Phase::Ready;
                 return Ok(Some(Event::Motors(MotorReply::Layout { layout, can_save })));
+            }
+            (Phase::Ready, ToHost::Available(topic)) => return Ok(Some(Event::Available(topic))),
+            (Phase::Ready, ToHost::Telemetry(sample)) => {
+                return Ok(Some(Event::Sample(Instant::now(), sample)));
             }
             (Phase::Editing { id: expected, .. }, ToHost::Edited { id, outcome })
                 if id == *expected =>
             {
-                self.phase = Phase::Motors;
+                self.phase = Phase::Ready;
                 return Ok(Some(Event::Motors(MotorReply::Edited { id, outcome })));
             }
             _ => {}
@@ -220,10 +239,14 @@ impl Connection {
         Ok(None)
     }
 
-    fn command(&mut self, (sent, cmd): Request) -> Result<ToFc, u32> {
-        let ready = matches!(self.phase, Phase::Motors)
+    fn ready(&self, sent: Instant) -> bool {
+        matches!(self.phase, Phase::Ready)
             && sent.elapsed() < MAX_REQUEST_AGE
-            && self.answered.elapsed() < MAX_HEARTBEAT_AGE;
+            && self.answered.elapsed() < MAX_HEARTBEAT_AGE
+    }
+
+    fn command(&mut self, (sent, cmd): Request) -> Result<ToFc, u32> {
+        let ready = self.ready(sent);
         match cmd {
             Command::Edit { id, edit } if ready => {
                 self.phase = Phase::Editing {
@@ -267,6 +290,7 @@ fn latest<F: Fn(Event)>(
 fn exchange<F: Fn(Event)>(
     path: &str,
     incoming: &Receiver<Request>,
+    polls: &Receiver<(Instant, Topic)>,
     send: &F,
 ) -> Result<(), String> {
     let mut port = Serial::open(path).map_err(|e| format!("can't open {path}: {e}"))?;
@@ -279,11 +303,16 @@ fn exchange<F: Fn(Event)>(
 
     while let Ok(request) = latest(incoming, send) {
         connection.check_timeout()?;
+        let poll = polls.try_recv().ok();
         if let Some(request) = request {
             match connection.command(request) {
                 Ok(msg) => port.send(&msg).map_err(lost)?,
                 Err(id) => send(reject(id)),
             }
+        } else if let Some((sent, topic)) = poll
+            && connection.ready(sent)
+        {
+            port.send(&ToFc::Read(topic)).map_err(lost)?;
         }
         if asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
             port.send(&connection.heartbeat()).map_err(lost)?;
@@ -298,7 +327,7 @@ fn exchange<F: Fn(Event)>(
             send(event);
         }
     }
-    if matches!(connection.phase, Phase::Motors | Phase::Editing { .. }) {
+    if matches!(connection.phase, Phase::Ready | Phase::Editing { .. }) {
         port.send(&ToFc::Spin(Spin::Stop)).map_err(lost)?;
     }
     port.send(&ToFc::Reboot).map_err(lost)
@@ -382,7 +411,7 @@ mod tests {
     #[test]
     fn only_matching_acknowledgement_unlocks_commands() {
         let mut conn = Connection {
-            phase: Phase::Motors,
+            phase: Phase::Ready,
             answered: Instant::now(),
         };
         let edit = Edit::SaveDirection(protocol::Pad::One);
@@ -398,6 +427,77 @@ mod tests {
         assert!(matches!(conn.phase, Phase::Editing { id: 4, .. }));
         assert!(conn.receive(reply(4)).unwrap().is_some());
         assert_eq!(conn.command(request(5)), Ok(ToFc::Edit { id: 5, edit }));
+    }
+
+    #[test]
+    fn samples_never_refresh_the_heartbeat_or_unlock_edits() {
+        let mut conn = Connection {
+            phase: Phase::Setup,
+            answered: Instant::now() - GIVE_UP,
+        };
+        let sample = ToHost::Telemetry(Telemetry::Receiver(None));
+        assert_eq!(conn.receive(sample).unwrap(), None);
+        conn.phase = Phase::Editing {
+            id: 3,
+            since: Instant::now(),
+        };
+        assert_eq!(conn.receive(sample).unwrap(), None);
+        assert!(matches!(conn.phase, Phase::Editing { id: 3, .. }));
+        conn.phase = Phase::Ready;
+        assert!(matches!(
+            conn.receive(sample).unwrap(),
+            Some(Event::Sample(..))
+        ));
+        assert!(conn.check_timeout().is_err());
+    }
+
+    #[test]
+    fn receiver_polls_only_while_visible_and_never_displaces_stop() {
+        use crate::tabs::{Tab, Tabs};
+        use eframe::egui;
+
+        let (requests, commands) = channel();
+        let (_, events) = channel();
+        let (reads, polls) = sync_channel(1);
+        let link = Link {
+            events,
+            requests,
+            reads,
+        };
+        let board = Board {
+            name: "mini_zero".into(),
+            firmware: "test".into(),
+        };
+        let mut tabs = Tabs::default();
+        tabs.reply(MotorReply::Layout {
+            layout: Layout::MINI,
+            can_save: false,
+        });
+        assert!(!tabs.has_receiver());
+        tabs.available(Topic::Receiver);
+        let ctx = egui::Context::default();
+        let show = |tabs: &mut Tabs| {
+            let mut view = ctx.run_ui(egui::RawInput::default(), |ui| {
+                tabs.show(ui, &link, &board, "test")
+            });
+            view.textures_delta.clear();
+        };
+        show(&mut tabs);
+        tabs.select(Tab::Motors, &link);
+        show(&mut tabs);
+        assert!(polls.try_recv().is_err());
+        tabs.select(Tab::Receiver, &link);
+        show(&mut tabs);
+        link.read(Topic::Receiver);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok((_, Command::Spin(Spin::Stop)))
+        ));
+        assert_eq!(polls.try_recv().unwrap().1, Topic::Receiver);
+        assert!(polls.try_recv().is_err());
+        tabs.select(Tab::Setup, &link);
+        show(&mut tabs);
+        assert!(polls.try_recv().is_err());
     }
 
     // these play the board over a pseudo terminal, so the real serial code runs
@@ -510,6 +610,32 @@ mod tests {
             drop(link);
             wait_for(&mut board, ToFc::Spin(Spin::Stop));
             wait_for(&mut board, ToFc::Reboot);
+        }
+
+        #[test]
+        fn receiver_telemetry_over_serial() {
+            let (mut board, _app, link) = fake_board();
+            connect(&mut board, &link);
+            wait_for(&mut board, ToFc::GetLayout);
+            answer(
+                &mut board,
+                ToHost::Layout {
+                    layout: Layout::MINI,
+                    can_save: false,
+                },
+            );
+            answer(&mut board, ToHost::Available(Topic::Receiver));
+            assert!(matches!(next(&link), Event::Motors(_)));
+            assert_eq!(next(&link), Event::Available(Topic::Receiver));
+            link.read(Topic::Receiver);
+            wait_for(&mut board, ToFc::Read(Topic::Receiver));
+            answer(&mut board, ToHost::Telemetry(Telemetry::Receiver(None)));
+            assert!(matches!(
+                next(&link),
+                Event::Sample(_, Telemetry::Receiver(None))
+            ));
+            link.spin(Spin::Stop);
+            wait_for(&mut board, ToFc::Spin(Spin::Stop));
         }
 
         #[test]

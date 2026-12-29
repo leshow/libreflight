@@ -3,14 +3,14 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Align, Button, CentralPanel, Color32, ComboBox, Context, Frame, Grid, Layout, Panel, RichText,
-    Ui, Vec2, vec2,
+    Align, Button, CentralPanel, Color32, ComboBox, Context, Frame, Layout, Panel, RichText, Ui,
+    Vec2, vec2,
 };
 use serialport::{SerialPortType, UsbPortInfo};
 
 use crate::{
-    link::{self, Board, Event, Link, MotorReply},
-    motors::Motors,
+    link::{self, Board, Event, Link},
+    tabs::{self, Tabs},
     theme,
 };
 
@@ -19,7 +19,6 @@ const PORT_REFRESH: Duration = Duration::from_secs(1);
 
 const STATUS_STRIP_HEIGHT: f32 = 3.0;
 const TABS_WIDTH: f32 = 130.0;
-const TAB_HEIGHT: f32 = 30.0;
 const PORT_PICKER_WIDTH: f32 = 210.0;
 const CONNECT_SIZE: Vec2 = vec2(100.0, 28.0);
 
@@ -55,57 +54,27 @@ enum State {
 struct Session {
     board: Board,
     link: Link,
-    motors: Option<MotorTab>,
-}
-
-struct MotorTab {
-    panel: Motors,
-    selected: Tab,
-}
-
-#[derive(PartialEq, Eq)]
-enum Tab {
-    Setup,
-    Motors,
-}
-
-impl Session {
-    fn reply(&mut self, reply: MotorReply) {
-        match reply {
-            MotorReply::Layout { layout, can_save } => {
-                self.motors = Some(MotorTab {
-                    panel: Motors::new(layout, can_save),
-                    selected: Tab::Setup,
-                });
-            }
-            MotorReply::Edited { id, outcome } => {
-                if let Some(tab) = &mut self.motors {
-                    tab.panel.edited(id, outcome)
-                }
-            }
-        }
-    }
+    tabs: Tabs,
 }
 
 impl State {
     fn handle(&mut self, event: Event) {
-        match event {
-            Event::Closed(reason) => *self = Self::Failed(reason),
-            Event::Connected(board) => {
-                *self = match std::mem::take(self) {
+        match (self, event) {
+            (state, Event::Closed(reason)) => *state = Self::Failed(reason),
+            (state, Event::Connected(board)) => {
+                *state = match std::mem::take(state) {
                     Self::Connecting(link) => Self::Connected(Box::new(Session {
                         board,
                         link,
-                        motors: None,
+                        tabs: Tabs::default(),
                     })),
                     state => state,
                 };
             }
-            Event::Motors(reply) => {
-                if let Self::Connected(session) = self {
-                    session.reply(reply);
-                }
-            }
+            (Self::Connected(s), Event::Motors(reply)) => s.tabs.reply(reply),
+            (Self::Connected(s), Event::Available(topic)) => s.tabs.available(topic),
+            (Self::Connected(s), Event::Sample(at, data)) => s.tabs.sample(at, data),
+            _ => {}
         }
     }
 
@@ -276,26 +245,14 @@ impl App {
     }
 
     fn tabs(&mut self, ui: &mut Ui) {
-        let size = vec2(ui.available_width(), TAB_HEIGHT);
-        let tab = |name, selected| Button::selectable(selected, name).min_size(size);
-        let connected = matches!(self.state, State::Connected(_));
-        let controls = match &mut self.state {
-            State::Connected(session) => session.motors.as_mut().map(|m| (m, &session.link)),
-            _ => None,
-        };
-        let active = controls
-            .as_ref()
-            .is_some_and(|(m, _)| m.selected == Tab::Motors);
-        let setup = ui.add_enabled(connected, tab("Setup", connected && !active));
-        let soon = RichText::new("soon").small();
-        ui.add_enabled(false, tab("Sensors", false).right_text(soon));
-        let motors = ui.add_enabled(controls.is_some(), tab("Motors", active));
-        if let Some((m, link)) = controls {
-            if setup.clicked() && active {
-                m.panel.stop(link);
-                m.selected = Tab::Setup;
-            } else if motors.clicked() {
-                m.selected = Tab::Motors;
+        match &mut self.state {
+            State::Connected(session) => {
+                if let Some(tab) = tabs::navigation(ui, Some(&session.tabs)) {
+                    session.tabs.select(tab, &session.link);
+                }
+            }
+            _ => {
+                tabs::navigation(ui, None);
             }
         }
     }
@@ -305,31 +262,12 @@ impl App {
             welcome(ui);
             return;
         };
-        if let Some(MotorTab {
-            selected: Tab::Motors,
-            panel,
-        }) = &mut session.motors
-        {
-            panel.show(ui, &session.link);
-            return;
-        }
-        let board = &session.board;
-        ui.heading("Setup");
-        ui.horizontal_wrapped(|ui| {
-            theme::card(ui, "Board", |ui| {
-                rows(ui, &[("Name", &board.name), ("Firmware", &board.firmware)]);
-            });
-            theme::card(ui, "Connection", |ui| {
-                let version = protocol::VERSION.to_string();
-                rows(
-                    ui,
-                    &[
-                        ("Port", self.selected.as_deref().unwrap_or_default()),
-                        ("Protocol", &version),
-                    ],
-                );
-            });
-        });
+        session.tabs.show(
+            ui,
+            &session.link,
+            &session.board,
+            self.selected.as_deref().unwrap_or_default(),
+        );
     }
 }
 
@@ -342,19 +280,10 @@ fn welcome(ui: &mut Ui) {
     });
 }
 
-fn rows(ui: &mut Ui, rows: &[(&str, &str)]) {
-    Grid::new("rows").num_columns(2).show(ui, |ui| {
-        for (name, value) in rows {
-            ui.weak(*name);
-            ui.label(*value);
-            ui.end_row();
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::MotorReply;
 
     #[test]
     fn duplicate_connected_preserves_the_motor_tab() {
@@ -372,7 +301,9 @@ mod tests {
         state.handle(connected.clone());
         state.handle(layout);
         state.handle(connected);
-        assert!(matches!(&state, State::Connected(session) if session.motors.is_some()));
+        assert!(
+            matches!(&state, State::Connected(session) if session.tabs.has_motors() && !session.tabs.has_receiver())
+        );
         state.handle(Event::Closed("disconnected".into()));
         assert!(matches!(state, State::Failed(_)));
     }

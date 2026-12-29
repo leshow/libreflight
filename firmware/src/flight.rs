@@ -222,7 +222,8 @@ pub async fn run<'a, D>(
 
         // latest control input, with a staleness check for failsafe (no pkt in last 500ms)
         let controls = rx.try_get();
-        let fresh = controls.is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(500));
+        let fresh = controls
+            .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(protocol::RX_TIMEOUT_MS));
         let arm_input = controls.filter(|_| fresh).map(|(c, _)| ArmInput {
             switch: c.armed,
             throttle: c.throttle,

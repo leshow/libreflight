@@ -10,10 +10,16 @@ use embassy_usb::{
     class::cdc_acm::{CdcAcmClass, State},
     driver::EndpointError,
 };
-use protocol::{BadFrame, Decoder, Edit, MAX_FRAME, Outcome, Spin, ToFc, ToHost};
+use protocol::{
+    BadFrame, Decoder, Edit, MAX_FRAME, Outcome, ReceiverSample, Spin, Switch, Telemetry, ToFc,
+    ToHost, Topic,
+};
 use static_cell::StaticCell;
 
-use crate::config::{LAYOUT, MODE, Mode, WANTED};
+use crate::{
+    config::{LAYOUT, MODE, Mode, WANTED},
+    radio::{CONTROLS, ThreeToggle},
+};
 
 pub(crate) static SPIN: Signal<CriticalSectionRawMutex, (Spin, Instant)> = Signal::new();
 pub(crate) static EDIT: Signal<CriticalSectionRawMutex, (Edit, Instant)> = Signal::new();
@@ -65,6 +71,35 @@ pub(crate) async fn run(driver: UsbDriver, board: &'static str) {
     join(usb.run(), serve).await;
 }
 
+impl From<ThreeToggle> for Switch {
+    fn from(value: ThreeToggle) -> Self {
+        match value {
+            ThreeToggle::Low => Self::Low,
+            ThreeToggle::Mid => Self::Mid,
+            ThreeToggle::High => Self::High,
+        }
+    }
+}
+
+// only sample the existing controls when the app asks
+fn read(topic: Topic) -> Telemetry {
+    match topic {
+        Topic::Receiver => {
+            Telemetry::Receiver(CONTROLS.try_get().map(|(ctrl, at)| ReceiverSample {
+                age_ms: at.elapsed().as_millis().min(u64::from(u32::MAX)) as u32,
+                roll: (ctrl.roll * 1000.0) as i16,
+                pitch: (ctrl.pitch * 1000.0) as i16,
+                throttle: (ctrl.throttle * 1000.0) as u16,
+                yaw: (ctrl.yaw * 1000.0) as i16,
+                arm_switch: ctrl.armed,
+                sb: ctrl.sb.into(),
+                sc: ctrl.sc.into(),
+                sd: ctrl.sd,
+            }))
+        }
+    }
+}
+
 // answers requests until the connection resets
 async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
     let wanted = WANTED.sender();
@@ -110,8 +145,14 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                     {
                         enabled = true;
                         send(serial, &ToHost::Layout { layout, can_save }).await?;
+                        send(serial, &ToHost::Available(Topic::Receiver)).await?;
                     } else {
                         send(serial, &ToHost::Busy).await?;
+                    }
+                }
+                Ok(ToFc::Read(topic)) => {
+                    if enabled && MODE.try_get() == Some(Mode::Config) {
+                        send(serial, &ToHost::Telemetry(read(topic))).await?;
                     }
                 }
                 Ok(ToFc::Spin(spin)) => {

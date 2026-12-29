@@ -51,6 +51,24 @@ One binary per board. Pins live in `src/boards/`, wiring them up happens in `src
 
 Flash the binary that matches your board, the wrong one can drive pins against other outputs. On libreFC, check the motor order with props off.
 
+## Receiver tab
+
+Use matching firmware and configurator builds. Connect a CRSF receiver to
+UART RX (GP1 on Mini Zero, GP5 on libreFC) with a common ground. An IMU and
+ESC are optional for this view. The Receiver tab becomes available when the
+firmware advertises receiver telemetry.
+
+The tab shows the AETR inputs used by flight, in percent, and AUX1-4 switch
+positions. The arm switch is an input only. Configuration mode prevents
+arming. The display distinguishes waiting for a first CRSF frame, losing the
+radio signal (500 ms), and waiting for a USB reply.
+
+While visible, the tab requests up to 25 snapshots per second from the
+existing controls watch. Pause stops requests and freezes the time axis.
+History stays on the desktop. Choose a 3, 5 or 10 second window, toggle a
+trace by name or hover to inspect a sample. This is a live preview and
+does not record flight logs.
+
 ## Motors tab
 
 The normal `mini_zero` build supports USB motor setup with no IMU or receiver.

@@ -97,6 +97,42 @@ pub enum Outcome {
     StorageError,
 }
 
+/// a receiver frame this old no longer counts as control input
+pub const RX_TIMEOUT_MS: u64 = 500;
+
+/// live data offered by the board in config mode
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Topic {
+    Receiver,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Switch {
+    Low,
+    Mid,
+    High,
+}
+
+/// normalized aetr inputs in thousandths, throttle is unsigned
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiverSample {
+    pub age_ms: u32,
+    pub roll: i16,
+    pub pitch: i16,
+    pub throttle: u16,
+    pub yaw: i16,
+    pub arm_switch: bool,
+    pub sb: Switch,
+    pub sc: Switch,
+    pub sd: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Telemetry {
+    /// none until the first valid crsf frame
+    Receiver(Option<ReceiverSample>),
+}
+
 /// Sent by the configurator
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToFc {
@@ -112,6 +148,7 @@ pub enum ToFc {
         id: u32,
         edit: Edit,
     },
+    Read(Topic),
 }
 
 /// Sent by the flight controller
@@ -137,6 +174,8 @@ pub enum ToHost<'a> {
         id: u32,
         outcome: Outcome,
     },
+    Available(Topic),
+    Telemetry(Telemetry),
 }
 
 /// Encodes a message into `buf`, none if it doesn't fit
@@ -217,6 +256,33 @@ mod tests {
                 }
             }
             assert_eq!(seen, 2, "chunk size {size}");
+        }
+    }
+
+    #[test]
+    fn telemetry_fits_one_usb_packet() {
+        let mut buf = [0; MAX_FRAME];
+        let request = ToFc::Read(Topic::Receiver);
+        let mut bytes = encode(&request, &mut buf).unwrap();
+        assert_eq!(Decoder::default().decode(&mut bytes), Some(Ok(request)));
+        for msg in [
+            ToHost::Available(Topic::Receiver),
+            ToHost::Telemetry(Telemetry::Receiver(None)),
+            ToHost::Telemetry(Telemetry::Receiver(Some(ReceiverSample {
+                age_ms: u32::MAX,
+                roll: i16::MIN,
+                pitch: i16::MAX,
+                throttle: u16::MAX,
+                yaw: i16::MIN,
+                arm_switch: true,
+                sb: Switch::High,
+                sc: Switch::Mid,
+                sd: false,
+            }))),
+        ] {
+            let mut bytes = encode(&msg, &mut buf).unwrap();
+            assert!(bytes.len() < MAX_FRAME);
+            assert_eq!(Decoder::default().decode(&mut bytes), Some(Ok(msg)));
         }
     }
 

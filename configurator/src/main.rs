@@ -1,8 +1,10 @@
 //! desktop app for setting up a libreflight board
 
 mod app;
+mod graph;
 mod link;
-mod motors;
+mod tabs;
+mod telemetry;
 mod theme;
 
 use eframe::egui::ViewportBuilder;
