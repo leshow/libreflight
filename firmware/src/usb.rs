@@ -1,18 +1,18 @@
 //! usb serial link to the configurator, runs on core1
 
 use defmt::warn;
-use embassy_futures::join::join;
+use embassy_futures::join;
 use embassy_rp::{peripherals::USB, usb::Driver};
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
-use embassy_time::{Duration, Instant, with_timeout};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal, watch::Watch};
+use embassy_time::{Duration, Instant};
 use embassy_usb::{
     Builder, Config,
     class::cdc_acm::{CdcAcmClass, State},
     driver::EndpointError,
 };
 use protocol::{
-    BadFrame, Decoder, Edit, MAX_FRAME, Outcome, ReceiverSample, Spin, Switch, Telemetry, ToFc,
-    ToHost, Topic,
+    ArmInputs, BadFrame, Decoder, Edit, Imu, MAX_FRAME, Outcome, ReceiverSample, Spin, Switch,
+    Telemetry, ToFc, ToHost, Topic,
 };
 use static_cell::StaticCell;
 
@@ -24,6 +24,9 @@ use crate::{
 pub(crate) static SPIN: Signal<CriticalSectionRawMutex, (Spin, Instant)> = Signal::new();
 pub(crate) static EDIT: Signal<CriticalSectionRawMutex, (Edit, Instant)> = Signal::new();
 pub(crate) static RESULT: Signal<CriticalSectionRawMutex, Outcome> = Signal::new();
+
+pub(crate) static IMU_REQUEST: Signal<CriticalSectionRawMutex, Instant> = Signal::new();
+pub(crate) static IMU: Watch<CriticalSectionRawMutex, (Imu, Instant), 0> = Watch::new();
 
 fn stop() {
     SPIN.signal((Spin::Stop, Instant::now()));
@@ -68,7 +71,7 @@ pub(crate) async fn run(driver: UsbDriver, board: &'static str) {
             stop();
         }
     };
-    join(usb.run(), serve).await;
+    join::join(usb.run(), serve).await;
 }
 
 impl From<ThreeToggle> for Switch {
@@ -84,6 +87,22 @@ impl From<ThreeToggle> for Switch {
 // only sample the existing controls when the app asks
 fn read(topic: Topic) -> Telemetry {
     match topic {
+        Topic::Imu => {
+            IMU_REQUEST.signal(Instant::now());
+            let imu = IMU
+                .try_get()
+                .and_then(|(data, at)| {
+                    (!matches!(data, Imu::Live(_)) || at.elapsed() < Duration::from_millis(100))
+                        .then_some(data)
+                })
+                .unwrap_or(Imu::Starting);
+            let inputs = CONTROLS.try_get().map(|(ctrl, at)| ArmInputs {
+                age_ms: at.elapsed().as_millis().min(u64::from(u32::MAX)) as u32,
+                arm_switch: ctrl.armed,
+                low_throttle: ctrl.throttle < libs::arming::MIN_THROTTLE,
+            });
+            Telemetry::Imu { imu, inputs }
+        }
         Topic::Receiver => {
             Telemetry::Receiver(CONTROLS.try_get().map(|(ctrl, at)| ReceiverSample {
                 age_ms: at.elapsed().as_millis().min(u64::from(u32::MAX)) as u32,
@@ -146,6 +165,7 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                         enabled = true;
                         send(serial, &ToHost::Layout { layout, can_save }).await?;
                         send(serial, &ToHost::Available(Topic::Receiver)).await?;
+                        send(serial, &ToHost::Available(Topic::Imu)).await?;
                     } else {
                         send(serial, &ToHost::Busy).await?;
                     }
@@ -169,7 +189,8 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                         RESULT.reset();
                         EDIT.signal((edit, Instant::now()));
                         let Ok(result) =
-                            with_timeout(Duration::from_millis(800), RESULT.wait()).await
+                            embassy_time::with_timeout(Duration::from_millis(800), RESULT.wait())
+                                .await
                         else {
                             stop();
                             return Err(EndpointError::Disabled);

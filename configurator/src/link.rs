@@ -2,7 +2,7 @@
 
 use std::{
     io::{self, BufRead, BufReader, ErrorKind, Write},
-    sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_channel},
+    sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError},
     time::{Duration, Instant},
 };
 
@@ -60,9 +60,9 @@ pub struct Link {
 
 /// Connects to the board on serial port `path`. `wake` gets called after every event
 pub fn run<F: Fn() + Send + 'static>(path: String, wake: F) -> Link {
-    let (tx, events) = channel();
-    let (requests, incoming) = channel();
-    let (reads, polls) = sync_channel(1);
+    let (tx, events) = mpsc::channel();
+    let (requests, incoming) = mpsc::channel();
+    let (reads, polls) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         info!(path, "connecting");
         let send = |event| {
@@ -361,8 +361,8 @@ mod tests {
 
     #[test]
     fn rejects_other_protocol_versions() {
-        assert!(check_version(protocol::VERSION).is_ok());
-        assert!(check_version(protocol::VERSION + 1).is_err());
+        assert!(link::check_version(protocol::VERSION).is_ok());
+        assert!(link::check_version(protocol::VERSION + 1).is_err());
     }
 
     #[test]
@@ -452,13 +452,13 @@ mod tests {
     }
 
     #[test]
-    fn receiver_polls_only_while_visible_and_never_displaces_stop() {
+    fn visible_tabs_poll_only_advertised_topics_and_never_displace_stop() {
         use crate::tabs::{Tab, Tabs};
         use eframe::egui;
 
-        let (requests, commands) = channel();
-        let (_, events) = channel();
-        let (reads, polls) = sync_channel(1);
+        let (requests, commands) = mpsc::channel();
+        let (_, events) = mpsc::channel();
+        let (reads, polls) = mpsc::sync_channel(1);
         let link = Link {
             events,
             requests,
@@ -477,9 +477,16 @@ mod tests {
         tabs.available(Topic::Receiver);
         let ctx = egui::Context::default();
         let show = |tabs: &mut Tabs| {
-            let mut view = ctx.run_ui(egui::RawInput::default(), |ui| {
-                tabs.show(ui, &link, &board, "test")
-            });
+            let mut view = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(770., 515.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| tabs.show(ui, &link, &board, "test"),
+            );
             view.textures_delta.clear();
         };
         show(&mut tabs);
@@ -496,6 +503,36 @@ mod tests {
         assert_eq!(polls.try_recv().unwrap().1, Topic::Receiver);
         assert!(polls.try_recv().is_err());
         tabs.select(Tab::Setup, &link);
+        show(&mut tabs);
+        assert!(polls.try_recv().is_err());
+
+        tabs.available(Topic::Imu);
+        show(&mut tabs);
+        assert_eq!(polls.try_recv().unwrap().1, Topic::Imu);
+        let frame = Telemetry::Imu {
+            imu: protocol::Imu::Live(protocol::ImuSample {
+                attitude: [32767, 0, 0, 0],
+                gyro_decidps: [0; 3],
+                accel_mg: [0, 0, 1000],
+                bias_mdps: [0; 3],
+            }),
+            inputs: None,
+        };
+        tabs.sample(Instant::now(), frame);
+        show(&mut tabs);
+        tabs.select(Tab::Sensors, &link);
+        tabs.sample(Instant::now(), frame);
+        show(&mut tabs);
+        assert_eq!(polls.try_recv().unwrap().1, Topic::Imu);
+        tabs.sample(
+            Instant::now(),
+            Telemetry::Imu {
+                imu: protocol::Imu::Missing,
+                inputs: None,
+            },
+        );
+        show(&mut tabs);
+        tabs.select(Tab::Motors, &link);
         show(&mut tabs);
         assert!(polls.try_recv().is_err());
     }
@@ -549,7 +586,9 @@ mod tests {
             answer(board, ToHost::Busy);
             wait_for(board, ToFc::Config);
             answer(board, ToHost::Config);
-            assert!(matches!(next(link), Event::Connected(board) if board.name == "libre_fc"));
+            assert!(
+                matches!(super::next(link), Event::Connected(board) if board.name == "libre_fc")
+            );
         }
 
         #[test]
@@ -575,7 +614,7 @@ mod tests {
                 },
             );
             assert_eq!(
-                next(&link),
+                super::next(&link),
                 Event::Motors(MotorReply::Layout {
                     layout: Layout::MINI,
                     can_save: false
@@ -601,7 +640,7 @@ mod tests {
                 },
             );
             assert_eq!(
-                next(&link),
+                super::next(&link),
                 Event::Motors(MotorReply::Edited {
                     id: 1,
                     outcome: Outcome::SentToEsc
@@ -613,7 +652,7 @@ mod tests {
         }
 
         #[test]
-        fn receiver_telemetry_over_serial() {
+        fn receiver_and_imu_telemetry_over_serial() {
             let (mut board, _app, link) = fake_board();
             connect(&mut board, &link);
             wait_for(&mut board, ToFc::GetLayout);
@@ -625,15 +664,25 @@ mod tests {
                 },
             );
             answer(&mut board, ToHost::Available(Topic::Receiver));
-            assert!(matches!(next(&link), Event::Motors(_)));
-            assert_eq!(next(&link), Event::Available(Topic::Receiver));
+            assert!(matches!(super::next(&link), Event::Motors(_)));
+            assert_eq!(super::next(&link), Event::Available(Topic::Receiver));
             link.read(Topic::Receiver);
             wait_for(&mut board, ToFc::Read(Topic::Receiver));
             answer(&mut board, ToHost::Telemetry(Telemetry::Receiver(None)));
             assert!(matches!(
-                next(&link),
+                super::next(&link),
                 Event::Sample(_, Telemetry::Receiver(None))
             ));
+            answer(&mut board, ToHost::Available(Topic::Imu));
+            assert_eq!(super::next(&link), Event::Available(Topic::Imu));
+            link.read(Topic::Imu);
+            wait_for(&mut board, ToFc::Read(Topic::Imu));
+            let missing = Telemetry::Imu {
+                imu: protocol::Imu::Missing,
+                inputs: None,
+            };
+            answer(&mut board, ToHost::Telemetry(missing));
+            assert!(matches!(super::next(&link),Event::Sample(_,value) if value==missing));
             link.spin(Spin::Stop);
             wait_for(&mut board, ToFc::Spin(Spin::Stop));
         }
@@ -643,14 +692,16 @@ mod tests {
             let (mut board, _app, link) = fake_board();
             connect(&mut board, &link);
             drop(board);
-            assert!(matches!(next(&link), Event::Closed(_)));
+            assert!(matches!(super::next(&link), Event::Closed(_)));
         }
 
         #[test]
         fn notices_a_frozen_board() {
             let (mut board, _app, link) = fake_board();
             connect(&mut board, &link);
-            assert!(matches!(next(&link), Event::Closed(reason) if reason.contains("stopped")));
+            assert!(
+                matches!(super::next(&link), Event::Closed(reason) if reason.contains("stopped"))
+            );
         }
 
         #[test]
@@ -660,13 +711,17 @@ mod tests {
             answer(&mut board, HELLO);
             wait_for(&mut board, ToFc::Config);
             answer(&mut board, ToHost::Busy);
-            assert!(matches!(next(&link), Event::Closed(reason) if reason.contains("disarm")));
+            assert!(
+                matches!(super::next(&link), Event::Closed(reason) if reason.contains("disarm"))
+            );
         }
 
         #[test]
         fn gives_up_without_an_answer() {
             let (_board, _app, link) = fake_board();
-            assert!(matches!(next(&link), Event::Closed(reason) if reason.contains("no answer")));
+            assert!(
+                matches!(super::next(&link), Event::Closed(reason) if reason.contains("no answer"))
+            );
         }
     }
 }

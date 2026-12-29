@@ -1,11 +1,13 @@
 //! connected views, enabled as the board announces them
 
 pub mod motors;
+mod orientation;
 mod receiver;
+mod sensors;
 mod setup;
 
 use crate::link::{Board, Link, MotorReply};
-use eframe::egui::{Button, RichText, Ui, vec2};
+use eframe::egui::{self, Button, Ui};
 use motors::Motors;
 use protocol::{Telemetry, Topic};
 use receiver::Receiver;
@@ -14,6 +16,7 @@ use receiver::Receiver;
 pub enum Tab {
     #[default]
     Setup,
+    Sensors,
     Receiver,
     Motors,
 }
@@ -21,22 +24,24 @@ pub enum Tab {
 #[derive(Default)]
 pub struct Tabs {
     selected: Tab,
+    sensors: Option<sensors::Sensors>,
+    orientation: orientation::Orientation,
     receiver: Option<Receiver>,
     motors: Option<Motors>,
 }
 
 pub fn navigation(ui: &mut Ui, tabs: Option<&Tabs>) -> Option<Tab> {
-    let size = vec2(ui.available_width(), 30.);
+    let size = egui::vec2(ui.available_width(), 30.);
     let button = |tab, name: &'static str| {
         Button::selectable(tabs.is_some_and(|t| t.selected == tab), name).min_size(size)
     };
     let setup = ui.add_enabled(tabs.is_some(), button(Tab::Setup, "Setup"));
-    ui.add_enabled(
-        false,
-        Button::new("Sensors")
-            .min_size(size)
-            .right_text(RichText::new("soon").small()),
-    );
+    let sensors = ui
+        .add_enabled(
+            tabs.is_some_and(|t| t.sensors.is_some()),
+            button(Tab::Sensors, "Sensors"),
+        )
+        .on_disabled_hover_text("Requires firmware with IMU telemetry");
     let receiver = ui
         .add_enabled(
             tabs.is_some_and(Tabs::has_receiver),
@@ -49,6 +54,7 @@ pub fn navigation(ui: &mut Ui, tabs: Option<&Tabs>) -> Option<Tab> {
     );
     [
         (setup, Tab::Setup),
+        (sensors, Tab::Sensors),
         (receiver, Tab::Receiver),
         (motors, Tab::Motors),
     ]
@@ -81,11 +87,22 @@ impl Tabs {
             Topic::Receiver => {
                 self.receiver.get_or_insert_default();
             }
+            Topic::Imu => {
+                self.sensors.get_or_insert_default();
+            }
         }
     }
 
     pub fn sample(&mut self, at: std::time::Instant, data: Telemetry) {
         match data {
+            Telemetry::Imu { imu, inputs } if self.selected == Tab::Setup => {
+                self.orientation.sample(at, imu, inputs)
+            }
+            Telemetry::Imu { imu, .. } if self.selected == Tab::Sensors => {
+                if let Some(sensors) = &mut self.sensors {
+                    sensors.sample(at, imu);
+                }
+            }
             Telemetry::Receiver(frame) if self.selected == Tab::Receiver => {
                 if let Some(receiver) = &mut self.receiver {
                     receiver.sample(at, frame);
@@ -110,7 +127,13 @@ impl Tabs {
 
     pub fn show(&mut self, ui: &mut Ui, link: &Link, board: &Board, port: &str) {
         match self.selected {
+            Tab::Setup if self.sensors.is_some() => self.orientation.show(ui, link, board, port),
             Tab::Setup => setup::show(ui, board, port),
+            Tab::Sensors => {
+                if let Some(sensors) = &mut self.sensors {
+                    sensors.show(ui, link);
+                }
+            }
             Tab::Receiver => {
                 if let Some(receiver) = &mut self.receiver {
                     receiver.show(ui, link);

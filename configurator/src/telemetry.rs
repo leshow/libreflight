@@ -33,7 +33,13 @@ impl Playback {
         }
         let period = match topic {
             Topic::Receiver => Duration::from_millis(40),
+            Topic::Imu => Duration::from_millis(20),
         };
+        self.request(ui, link, topic, period)
+    }
+
+    pub fn request(&mut self, ui: &Ui, link: &Link, topic: Topic, period: Duration) -> Instant {
+        let now = Instant::now();
         match *self {
             Self::Paused(at) => at,
             Self::Live(last) if now.duration_since(last) < period => {

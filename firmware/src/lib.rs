@@ -5,13 +5,13 @@
 use defmt::error;
 use embassy_executor::Executor;
 use embassy_futures::{
-    join::join,
-    select::{Either, select},
+    join,
+    select::{self, Either},
 };
 use embassy_rp::{
     Peri,
     gpio::Input,
-    multicore::{Stack, spawn_core1},
+    multicore::{self, Stack},
     peripherals::CORE1,
     uart::{Async, UartRx},
     watchdog::Watchdog,
@@ -31,6 +31,7 @@ pub mod imu;
 pub mod motors;
 mod pins;
 pub mod radio;
+mod sensors;
 mod setup;
 mod usb;
 
@@ -110,7 +111,7 @@ where
     // radio is the chattiest task here (~250 frames/sec), running it on core1 keeps its uart/dma
     // work off the core running the 1kHz control loop. usb goes there for the same reason
     let (radio, usb, name) = (board.radio, board.usb, board.name);
-    spawn_core1(
+    multicore::spawn_core1(
         board.core1,
         // SAFETY: we own CORE1, there is only one of it, so this runs once and nothing else
         // touches the stack
@@ -129,7 +130,7 @@ where
         .expect("failed to create receiver");
 
     let mut int1 = board.int1;
-    let (mut motors, mut state) = join(
+    let (mut motors, mut state) = join::join(
         Motors::init(board.dshot),
         imu::State::init(board.imu, &mut int1),
     )
@@ -145,7 +146,8 @@ where
                     state = imu::State::Missing;
                     continue;
                 }
-                flight::run(sensor, &mut motors, int1, rx, &mut wanted).await;
+                (sensor, int1) = flight::run(sensor, &mut motors, int1, rx, &mut wanted).await;
+                state = imu::State::Ready(sensor);
                 break;
             }
             imu::State::Missing => {
@@ -159,12 +161,39 @@ where
                         Timer::after_millis(1).await;
                     }
                 };
-                state = match select(state.calibrate(&mut int1), stop).await {
+                state = match select::select(state.calibrate(&mut int1), stop).await {
                     Either::First(next) => next,
                     Either::Second(never) => never,
                 };
             }
         }
     }
-    config::run(motors.into_config(), wanted, board.watchdog, flash).await
+    configure(
+        motors.into_config(),
+        wanted,
+        board.watchdog,
+        flash,
+        state,
+        int1,
+    )
+    .await
+}
+
+async fn configure<D: SpiDevice>(
+    motors: Motors<'_, motors::Config>,
+    wanted: config::WantedRx<'_>,
+    watchdog: Watchdog,
+    flash: Flash,
+    state: imu::State<D>,
+    int1: Input<'static>,
+) -> !
+where
+    D::Error: defmt::Format,
+{
+    join::join(
+        config::run(motors, wanted, watchdog, flash),
+        sensors::run(state, int1),
+    )
+    .await
+    .0
 }

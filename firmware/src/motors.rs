@@ -40,7 +40,7 @@ pub struct Motors<'a, M> {
     layout: Layout,
 }
 
-impl<'a, M> Motors<'a, M> {
+impl<'a> Motors<'a, Flight> {
     // order is fl, fr, rl, rr throughout. ARMS during
     // init (2s of MotorStop)
     pub async fn init(mut dshot: DshotPio<'a, 4, PIO0>) -> Self {
@@ -55,7 +55,9 @@ impl<'a, M> Motors<'a, M> {
             mode: PhantomData,
         }
     }
+}
 
+impl<'a, M> Motors<'a, M> {
     /// Sends Command::MotorStop once, unlike PWM, the caller's
     /// loop must keep calling this (or set_motors) every tick while disarmed or the ESC will fail-safe
     /// BLHeli_S's signal-loss failsafe is ~320ms steady-state, tighter (~40-50ms)

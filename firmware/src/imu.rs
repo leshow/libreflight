@@ -1,7 +1,7 @@
 use defmt::info;
 use embassy_rp::gpio::Input;
 use embassy_rp::spi::Config as SpiConfig;
-use embassy_time::{Delay, Duration, Timer, with_timeout};
+use embassy_time::{Delay, Duration, Timer};
 use embedded_hal_async::spi::SpiDevice;
 use icm426xx::{Config, ICM42688, OutputDataRate};
 use nalgebra::Vector3;
@@ -106,7 +106,7 @@ where
     I::Error: defmt::Format,
 {
     pub async fn init(spi: I, int1: &mut Input<'_>) -> Self {
-        match with_timeout(Duration::from_millis(500), Sensor::init(spi)).await {
+        match embassy_time::with_timeout(Duration::from_millis(500), Sensor::init(spi)).await {
             Ok(Ok(sensor)) => {
                 Timer::after_millis(100).await;
                 Self::Pending(sensor).calibrate(int1).await
@@ -137,7 +137,7 @@ where
             }
             Ok::<_, icm426xx::Error<I::Error>>(cal.finish())
         };
-        match with_timeout(Duration::from_millis(1600), window).await {
+        match embassy_time::with_timeout(Duration::from_millis(1600), window).await {
             Ok(Ok(Some(bias))) => {
                 let v = bias.offset();
                 info!("gyro bias rad/s: {} {} {}", v.x, v.y, v.z);

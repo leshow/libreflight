@@ -51,6 +51,28 @@ One binary per board. Pins live in `src/boards/`, wiring them up happens in `src
 
 Flash the binary that matches your board, the wrong one can drive pins against other outputs. On libreFC, check the motor order with props off.
 
+## Setup and Sensors
+
+Use matching firmware and configurator builds. With the propellers removed,
+connect over USB and keep the board still during startup. Setup shows a
+25 Hz orientation preview, board details and the receiver inputs used for
+arming. Check that the cyan end follows the nose and that tilting each side
+moves the model the same way. **Zero yaw** changes only the displayed heading.
+There is no absolute heading reference. The preview starts a new relative
+heading after an interruption.
+
+Sensors plots the corrected gyro in deg/s and unfiltered acceleration in g.
+The footer shows acceleration magnitude and the three startup gyro offsets.
+Pause freezes the graphs. Toggle axes, choose a time window per chart or
+hover for values. The preview samples up to 50 times a second from a 1 kHz
+IMU. It can miss vibration and fast transients.
+
+The IMU preview runs only in configuration mode, with a separate attitude
+estimate. Sampling stops after 150 ms without a request once calibrated.
+History lives on the desktop. No IMU or receiver is required for motor
+setup. A board without IMU telemetry still shows basic connection details.
+SWD logging remains available in flight mode.
+
 ## Receiver tab
 
 Use matching firmware and configurator builds. Connect a CRSF receiver to
@@ -73,7 +95,7 @@ does not record flight logs.
 
 The normal `mini_zero` build supports USB motor setup with no IMU or receiver.
 Start the app with `cargo run` in `configurator/`, connect and select **Motors**.
-Use matching builds. Older protocol v1 firmware only supports Setup.
+Use matching builds. Older protocol v1 builds may offer fewer tabs.
 
 1. Remove propellers and secure the motors. Keep ESC power disconnected
    while wiring. Power the Mini over USB. Wire GP10, GP11, GP12 and GP13 to

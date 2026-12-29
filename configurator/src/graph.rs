@@ -1,6 +1,6 @@
 //! bounded desktop history, with gaps for missed samples
 
-use eframe::egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -50,19 +50,31 @@ impl<const N: usize> Graph<N> {
             }
         });
         let (outer, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 146.), Sense::hover());
-        let area = Rect::from_min_max(outer.min + vec2(37., 10.), outer.max - vec2(12., 21.));
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 146.), Sense::hover());
+        let area = Rect::from_min_max(
+            outer.min + egui::vec2(37., 10.),
+            outer.max - egui::vec2(12., 21.),
+        );
         let painter = ui.painter();
         let font = FontId::proportional(11.);
         let dim = ui.visuals().weak_text_color();
         let grid = ui.visuals().widgets.noninteractive.bg_stroke;
         let window = self.seconds as f32;
+        let peak = self
+            .samples
+            .iter()
+            .rev()
+            .take_while(|(at, _)| now.saturating_duration_since(*at).as_secs_f32() <= window)
+            .flat_map(|(_, values)| values.iter().zip(self.visible))
+            .filter_map(|(v, on)| on.then_some(v.abs()))
+            .fold(limit, f32::max);
+        let limit = limit * (peak / limit).log2().ceil().exp2();
         let x = |age: f32| area.right() - age / window * area.width();
         let y = |v: f32| area.center().y - v / limit * area.height() * 0.5;
         for value in [-limit, 0., limit] {
             painter.hline(area.x_range(), y(value), grid);
             painter.text(
-                pos2(area.left() - 5., y(value)),
+                egui::pos2(area.left() - 5., y(value)),
                 Align2::RIGHT_CENTER,
                 format!("{value:.0}"),
                 font.clone(),
@@ -73,7 +85,7 @@ impl<const N: usize> Graph<N> {
             let age = window * i as f32 / 5.;
             painter.vline(x(age), area.y_range(), grid);
             painter.text(
-                pos2(x(age), area.bottom() + 4.),
+                egui::pos2(x(age), area.bottom() + 4.),
                 Align2::CENTER_TOP,
                 if i == 0 {
                     "0 s".into()
@@ -100,7 +112,7 @@ impl<const N: usize> Graph<N> {
                 distance = (pos.x - px).abs();
                 nearest = Some((age, values));
             }
-            let points = values.map(|v| pos2(px, y(v.clamp(-limit, limit))));
+            let points = values.map(|v| egui::pos2(px, y(v.clamp(-limit, limit))));
             if let Some((last, old)) = previous
                 && at.duration_since(last) <= GAP
             {
@@ -122,7 +134,7 @@ impl<const N: usize> Graph<N> {
                 ui.label(format!("{age:.2} s ago"));
                 for (((name, color), v), on) in axes.into_iter().zip(values).zip(self.visible) {
                     if on {
-                        ui.colored_label(color, format!("{name} {v:.1}"));
+                        ui.colored_label(color, format!("{name} {v:.3}"));
                     }
                 }
             });

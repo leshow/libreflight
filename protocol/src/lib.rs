@@ -104,6 +104,7 @@ pub const RX_TIMEOUT_MS: u64 = 500;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Topic {
     Receiver,
+    Imu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,9 +129,38 @@ pub struct ReceiverSample {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImuSample {
+    /// normalized w, x, y, z scaled by i16::MAX
+    pub attitude: [i16; 4],
+    pub gyro_decidps: [i16; 3],
+    pub accel_mg: [i16; 3],
+    pub bias_mdps: [i16; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Imu {
+    Missing,
+    Calibrating,
+    Starting,
+    Fault,
+    Live(ImuSample),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmInputs {
+    pub age_ms: u32,
+    pub arm_switch: bool,
+    pub low_throttle: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Telemetry {
     /// none until the first valid crsf frame
     Receiver(Option<ReceiverSample>),
+    Imu {
+        imu: Imu,
+        inputs: Option<ArmInputs>,
+    },
 }
 
 /// Sent by the configurator
@@ -196,10 +226,10 @@ impl Decoder {
     /// more bytes. Call it until it returns none, `input` can hold several messages
     ///
     /// ```
-    /// use protocol::{Decoder, MAX_FRAME, ToFc, encode};
+    /// use protocol::{Decoder, MAX_FRAME, ToFc};
     ///
     /// let mut buf = [0; MAX_FRAME];
-    /// let mut input = encode(&ToFc::Hello, &mut buf).unwrap();
+    /// let mut input = protocol::encode(&ToFc::Hello, &mut buf).unwrap();
     /// let mut decoder = Decoder::default();
     /// while let Some(msg) = decoder.decode(&mut input) {
     ///     assert_eq!(msg, Ok(ToFc::Hello));
@@ -238,8 +268,8 @@ mod tests {
 
     // both messages back to back, returns the length
     fn stream(out: &mut [u8]) -> usize {
-        let first = encode(&FIRST, out).unwrap().len();
-        first + encode(&SECOND, &mut out[first..]).unwrap().len()
+        let first = super::encode(&FIRST, out).unwrap().len();
+        first + super::encode(&SECOND, &mut out[first..]).unwrap().len()
     }
 
     #[test]
@@ -262,11 +292,31 @@ mod tests {
     #[test]
     fn telemetry_fits_one_usb_packet() {
         let mut buf = [0; MAX_FRAME];
-        let request = ToFc::Read(Topic::Receiver);
-        let mut bytes = encode(&request, &mut buf).unwrap();
-        assert_eq!(Decoder::default().decode(&mut bytes), Some(Ok(request)));
+        for topic in [Topic::Receiver, Topic::Imu] {
+            let request = ToFc::Read(topic);
+            let mut bytes = super::encode(&request, &mut buf).unwrap();
+            assert_eq!(Decoder::default().decode(&mut bytes), Some(Ok(request)));
+        }
         for msg in [
             ToHost::Available(Topic::Receiver),
+            ToHost::Available(Topic::Imu),
+            ToHost::Telemetry(Telemetry::Imu {
+                imu: Imu::Missing,
+                inputs: None,
+            }),
+            ToHost::Telemetry(Telemetry::Imu {
+                imu: Imu::Live(ImuSample {
+                    attitude: [i16::MIN; 4],
+                    gyro_decidps: [i16::MAX; 3],
+                    accel_mg: [i16::MIN; 3],
+                    bias_mdps: [i16::MAX; 3],
+                }),
+                inputs: Some(ArmInputs {
+                    age_ms: u32::MAX,
+                    arm_switch: true,
+                    low_throttle: false,
+                }),
+            }),
             ToHost::Telemetry(Telemetry::Receiver(None)),
             ToHost::Telemetry(Telemetry::Receiver(Some(ReceiverSample {
                 age_ms: u32::MAX,
@@ -280,7 +330,7 @@ mod tests {
                 sd: false,
             }))),
         ] {
-            let mut bytes = encode(&msg, &mut buf).unwrap();
+            let mut bytes = super::encode(&msg, &mut buf).unwrap();
             assert!(bytes.len() < MAX_FRAME);
             assert_eq!(Decoder::default().decode(&mut bytes), Some(Ok(msg)));
         }
@@ -350,7 +400,7 @@ mod motor_tests {
                 edit: Edit::SaveLayout(Layout::LIBRE),
             },
         ] {
-            let mut input = encode(&msg, &mut buf).unwrap();
+            let mut input = super::encode(&msg, &mut buf).unwrap();
             assert_eq!(Decoder::default().decode(&mut input), Some(Ok(msg)));
         }
     }
