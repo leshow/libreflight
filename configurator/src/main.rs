@@ -1,6 +1,7 @@
 //! desktop app for setting up a libreflight board
 
 mod app;
+mod colors;
 mod graph;
 mod link;
 mod tabs;

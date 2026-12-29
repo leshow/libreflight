@@ -43,7 +43,25 @@ impl<const N: usize> Graph<N> {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, now: Instant, axes: [(&str, Color32); N], limit: f32) {
+    fn vertical_limit(&self, now: Instant, minimum: f32) -> f32 {
+        let mut limit = minimum.max(f32::EPSILON);
+        let window = Duration::from_secs(u64::from(self.seconds));
+        // work backwards until we hit the left edge
+        for (at, values) in self.samples.iter().rev() {
+            if now.saturating_duration_since(*at) > window {
+                break;
+            }
+            for (value, visible) in values.iter().zip(self.visible) {
+                // double the range only when a visible trace needs it
+                while visible && value.abs() > limit {
+                    limit *= 2.;
+                }
+            }
+        }
+        limit
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, now: Instant, axes: [(&str, Color32); N], min_range: f32) {
         ui.horizontal_wrapped(|ui| {
             for ((name, color), on) in axes.iter().zip(&mut self.visible) {
                 ui.toggle_value(on, RichText::new(*name).color(*color));
@@ -60,17 +78,10 @@ impl<const N: usize> Graph<N> {
         let dim = ui.visuals().weak_text_color();
         let grid = ui.visuals().widgets.noninteractive.bg_stroke;
         let window = self.seconds as f32;
-        let peak = self
-            .samples
-            .iter()
-            .rev()
-            .take_while(|(at, _)| now.saturating_duration_since(*at).as_secs_f32() <= window)
-            .flat_map(|(_, values)| values.iter().zip(self.visible))
-            .filter_map(|(v, on)| on.then_some(v.abs()))
-            .fold(limit, f32::max);
-        let limit = limit * (peak / limit).log2().ceil().exp2();
-        let x = |age: f32| area.right() - age / window * area.width();
-        let y = |v: f32| area.center().y - v / limit * area.height() * 0.5;
+        let limit = self.vertical_limit(now, min_range);
+        // newest on the right, positive values above the middle
+        let x = |age: f32| egui::remap(age, 0.0..=window, area.right()..=area.left());
+        let y = |value: f32| egui::remap(value, -limit..=limit, area.bottom()..=area.top());
         for value in [-limit, 0., limit] {
             painter.hline(area.x_range(), y(value), grid);
             painter.text(
@@ -97,7 +108,11 @@ impl<const N: usize> Graph<N> {
             );
         }
         let mut previous = None;
-        let hover = response.hover_pos().filter(|pos| area.contains(*pos));
+        // measure the cursor gap in seconds so zooming keeps the same cutoff
+        let hover_age = response
+            .hover_pos()
+            .filter(|pos| area.contains(*pos) && area.width() > 0.)
+            .map(|pos| egui::remap(pos.x, area.left()..=area.right(), window..=0.0));
         let mut nearest = None;
         let mut distance = f32::INFINITY;
         for &(at, values) in &self.samples {
@@ -106,13 +121,14 @@ impl<const N: usize> Graph<N> {
                 continue;
             }
             let px = x(age);
-            if let Some(pos) = hover
-                && (pos.x - px).abs() < distance
+            if let Some(cursor) = hover_age
+                && (cursor - age).abs() < distance
             {
-                distance = (pos.x - px).abs();
+                distance = (cursor - age).abs();
                 nearest = Some((age, values));
             }
             let points = values.map(|v| egui::pos2(px, y(v.clamp(-limit, limit))));
+            // leave a gap when samples stop arriving
             if let Some((last, old)) = previous
                 && at.duration_since(last) <= GAP
             {
@@ -127,7 +143,7 @@ impl<const N: usize> Graph<N> {
             previous = Some((at, points));
         }
         if let Some((age, values)) = nearest
-            && distance * window / area.width() <= GAP.as_secs_f32()
+            && distance <= GAP.as_secs_f32()
         {
             painter.vline(x(age), area.y_range(), Stroke::new(1., dim));
             response.on_hover_ui_at_pointer(|ui| {
@@ -145,6 +161,21 @@ impl<const N: usize> Graph<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_visible_samples_set_the_range() {
+        let mut graph = Graph::default();
+        let start = Instant::now();
+        let now = start + Duration::from_secs(6);
+        graph.push(start, [999., 0.]);
+        graph.push(now, [-11., 100.]);
+        graph.visible = [true, false];
+        assert_eq!(graph.vertical_limit(now, 5.), 20.);
+        graph.visible = [true, true];
+        assert_eq!(graph.vertical_limit(now, 5.), 160.);
+        graph.visible = [false, false];
+        assert_eq!(graph.vertical_limit(now, 5.), 5.);
+    }
 
     #[test]
     fn history_is_bounded_and_monotonic() {

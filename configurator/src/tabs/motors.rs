@@ -2,7 +2,7 @@
 
 use crate::{link::Link, theme};
 use eframe::egui::{
-    self, Align2, Button, Color32, FontId, Key, Painter, Pos2, Sense, Shape, Stroke, Ui, Vec2, vec2,
+    self, Align2, Button, Color32, FontId, Key, Painter, Pos2, Sense, Shape, Stroke, Ui, Vec2,
 };
 use protocol::{Direction, Edit, Layout, Outcome, Pad, Spin};
 use std::{
@@ -139,6 +139,7 @@ impl Motors {
     }
 
     pub fn show(&mut self, ui: &mut Ui, link: &Link) {
+        let palette = theme::current(ui);
         if let Activity::Coasting(at) = self.activity {
             if at.elapsed() >= COAST {
                 self.activity = Activity::Idle
@@ -157,8 +158,8 @@ impl Motors {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
-                        Button::new(theme::bold("Stop all").color(Color32::WHITE))
-                            .fill(theme::DISCONNECT_BUTTON),
+                        Button::new(theme::bold("Stop all").color(palette.button_text))
+                            .fill(palette.disconnect_button),
                     )
                     .clicked()
                 {
@@ -195,7 +196,7 @@ impl Motors {
                         && !matches!(self.activity, Activity::Editing(_));
                     let spin = ui.add_enabled(
                         ready,
-                        Button::new(theme::bold("Hold to spin")).min_size(vec2(195., 34.)),
+                        Button::new(theme::bold("Hold to spin")).min_size(egui::vec2(195., 34.)),
                     );
                     self.hold(&spin, link);
                     ui.separator();
@@ -222,7 +223,7 @@ impl Motors {
                         }
                     });
                     ui.weak("Verify by sight. Motor wiring determines CW or CCW.");
-                    ui.colored_label(theme::ACCENT, &self.status);
+                    ui.colored_label(palette.accent, &self.status);
                 });
             });
         });
@@ -235,7 +236,7 @@ impl Motors {
         else {
             return;
         };
-        ui.label(theme::bold(name).color(theme::ACCENT));
+        ui.label(theme::bold(name).color(theme::current(ui).accent));
         ui.horizontal(|ui| {
             ui.label("Pad");
             for pad in Pad::ALL {
@@ -283,14 +284,15 @@ fn corners(layout: Layout) -> [(Pad, &'static str, bool); 4] {
 }
 
 fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool) -> Option<Pad> {
-    let (response, p) = ui.allocate_painter(vec2(width, width * 0.89), Sense::click());
+    let palette = theme::current(ui);
+    let (response, p) = ui.allocate_painter(egui::vec2(width, width * 0.89), Sense::click());
     let center = response.rect.center();
     let radius = width * 0.166;
-    let axis = vec2(width * 0.277, width * 0.25);
+    let axis = egui::vec2(width * 0.277, width * 0.25);
     let positions = [
         center - axis,
-        center + vec2(axis.x, -axis.y),
-        center + vec2(-axis.x, axis.y),
+        center + egui::vec2(axis.x, -axis.y),
+        center + egui::vec2(-axis.x, axis.y),
         center + axis,
     ];
     let white = ui.visuals().strong_text_color();
@@ -304,12 +306,12 @@ fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool)
         arm,
     );
     p.arrow(
-        center + vec2(0., width * 0.055),
-        vec2(0., -width * 0.12),
+        center + egui::vec2(0., width * 0.055),
+        egui::vec2(0., -width * 0.12),
         Stroke::new(4., white),
     );
     p.text(
-        center - vec2(0., width * 0.39),
+        center - egui::vec2(0., width * 0.39),
         Align2::CENTER_CENTER,
         "FORWARD",
         FontId::proportional((width * 0.035).clamp(10., 15.)),
@@ -327,7 +329,11 @@ fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool)
                 clicked = Some(pad)
             }
         }
-        let color = if cw { theme::ACCENT } else { theme::CONNECTING };
+        let color = if cw {
+            palette.accent
+        } else {
+            palette.connecting
+        };
         p.circle_filled(pos, radius, ui.visuals().extreme_bg_color);
         p.circle_filled(
             pos,
@@ -344,14 +350,14 @@ fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool)
         };
         arrows(&p, pos, radius * 0.90, cw, color, phase);
         p.text(
-            pos - vec2(0., radius * 0.15),
+            pos - egui::vec2(0., radius * 0.15),
             Align2::CENTER_CENTER,
             format!("Pad {}", pad.number()),
             FontId::proportional(radius * 0.38),
             white,
         );
         p.text(
-            pos + vec2(0., radius * 0.26),
+            pos + egui::vec2(0., radius * 0.26),
             Align2::CENTER_CENTER,
             if cw { "CW" } else { "CCW" },
             FontId::proportional((radius * 0.24).max(10.)),
@@ -422,7 +428,10 @@ mod tests {
         let mut motors = Motors::new(Layout::MINI, false);
         let frame = |m: &mut Motors, events, focused| {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(610., 440.))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(610., 440.),
+                )),
                 events,
                 focused,
                 ..Default::default()

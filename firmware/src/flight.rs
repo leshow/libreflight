@@ -12,22 +12,14 @@ use {defmt_rtt as _, panic_probe as _};
 use libs::{
     arming::{ArmGate, ArmInput, MIN_THROTTLE},
     flight::{
-        filters,
-        fusion::{FusionBuilder, RAD_TO_DEG},
+        fusion::RAD_TO_DEG,
         pid::Pid,
-        sensors::ImuRead,
+        sensors::{AttitudeEstimator, ImuRead},
     },
 };
-use nalgebra::Vector3;
 
 mod vals {
-    use libs::flight::{filters, fusion};
-
-    // icm426xx scales raw counts by STD_GRAVITY internally, so Sensor::read hands back m/s^2, not
-    // g like the esp32-s3's driver does.
-    const ONE_G: f32 = 9.80665;
-    pub const ACCEL_MIN: f32 = filters::ACCEL_HEALTHY_MIN * ONE_G;
-    pub const ACCEL_MAX: f32 = filters::ACCEL_HEALTHY_MAX * ONE_G;
+    use libs::flight::fusion;
 
     // scales max tilt between 0 to MAX_TILT_RAD
     pub const MAX_TILT_RAD: f32 = 25.0 * fusion::DEG_TO_RAD;
@@ -123,13 +115,10 @@ where
     D::Error: defmt::Format,
 {
     let mut log_count: u32 = 0;
-    let mut fusion = FusionBuilder::new().icm42688().madgwick().build();
+    let mut estimator = AttitudeEstimator::default();
     let mut last = Instant::now();
     let mut dt_stats = util::DtStats::new();
-    let mut accel_filter = filters::Lpf3::new_two_pole(filters::ACCEL_LPF_HZ);
-    // TODO: delete me
-    // norm of every accel sample over a log window, plus how many the health gate threw out.
-    // this is the measurement that says whether vibration is actually reaching the estimator
+    // log vibration and how often we ignore accel for tilt
     let mut accel_stats = util::DtStats::new();
     let mut accel_rejects: u32 = 0;
 
@@ -175,35 +164,18 @@ where
         last = now;
         dt_stats.record(dt);
 
-        // the chip's anti-alias filter is set to 1/2 the imu ODR (currently 1khz)
-        // everything below that arrives unfiltered
-        // madgwick uses accel as its gravity reference, so a corrupted sample tilts the estimate
-        // and the angle loop below then chases it with real motor output
-        let accel = accel_filter.update(accel, dt);
-
-        // outside this band the reading isn't gravity, it's vibration or motion, so its direction
-        // can't be trusted as "down" no matter how smooth it is. feeding zeros makes madgwick
-        // treat it as "no accel this tick" and coast on gyro integration instead of being pulled
-        // by a bad reference
-        let accel = if (vals::ACCEL_MIN..=vals::ACCEL_MAX).contains(&{
-            let accel_norm = accel.norm();
-            accel_stats.record(accel_norm);
-            accel_norm
-        }) {
-            accel
-        } else {
+        let estimate = estimator.update(dt, accel, gyro);
+        accel_stats.record(estimate.accel_norm);
+        if !estimate.used_accel {
             accel_rejects += 1;
-            Vector3::zeros()
-        };
-
-        let quat = fusion.update(dt, accel, gyro);
-        let (actual_roll, actual_pitch, actual_yaw) = quat.euler_angles();
+        }
+        let (actual_roll, actual_pitch, actual_yaw) = estimate.attitude.euler_angles();
 
         log_count += 1;
         if log_count >= crate::LOG_EVERY_N {
             log_count = 0;
             debug!(
-                "loop dt min: {} max: {} avg: {} | roll: {}\u{b0} pitch: {}\u{b0} yaw: {}\u{b0} | accel g min: {} max: {} avg: {} rejects: {}",
+                "loop dt min: {} max: {} avg: {} | roll: {}\u{b0} pitch: {}\u{b0} yaw: {}\u{b0} | accel m/s^2 min: {} max: {} avg: {} rejects: {}",
                 dt_stats.min,
                 dt_stats.max,
                 dt_stats.avg(),

@@ -453,6 +453,12 @@ mod tests {
 
     #[test]
     fn visible_tabs_poll_only_advertised_topics_and_never_displace_stop() {
+        for mode in [eframe::egui::Theme::Dark, eframe::egui::Theme::Light] {
+            check_tabs(mode);
+        }
+    }
+
+    fn check_tabs(mode: eframe::egui::Theme) {
         use crate::tabs::{Tab, Tabs};
         use eframe::egui;
 
@@ -476,6 +482,8 @@ mod tests {
         assert!(!tabs.has_receiver());
         tabs.available(Topic::Receiver);
         let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        ctx.set_theme(mode);
         let show = |tabs: &mut Tabs| {
             let mut view = ctx.run_ui(
                 egui::RawInput {

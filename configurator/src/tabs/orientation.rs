@@ -9,53 +9,73 @@ use crate::{
     theme,
 };
 use eframe::egui::{self, Grid, ScrollArea, Ui};
-use nalgebra::{Quaternion, UnitQuaternion};
+use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use protocol::{ArmInputs, Imu, RX_TIMEOUT_MS, Topic};
 use std::time::{Duration, Instant};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
+const PREVIEW_IDLE: Duration = Duration::from_millis(150);
+const STALE: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy)]
+struct Snapshot {
+    at: Instant,
+    imu: Imu,
+    inputs: Option<ArmInputs>,
+}
+
+impl Snapshot {
+    fn receiver(self, now: Instant) -> Option<(ArmInputs, u64)> {
+        let inputs = self.inputs?;
+        // add the time since usb delivered this reading
+        let elapsed = now.saturating_duration_since(self.at);
+        Some((
+            inputs,
+            u64::from(inputs.age_ms) + elapsed.as_millis() as u64,
+        ))
+    }
+}
 
 #[derive(Default)]
 pub struct Orientation {
     playback: Playback,
-    latest: Option<(Instant, Imu, Option<ArmInputs>)>,
-    zero: f32,
+    latest: Option<Snapshot>,
+    yaw_origin: f32,
 }
 
 fn decode([w, x, y, z]: [i16; 4]) -> Option<UnitQuaternion<f32>> {
-    let q = Quaternion::new(w as f32, x as f32, y as f32, z as f32);
-    UnitQuaternion::try_new(q, 0.01)
+    // normalizing removes the scale used to fit each part into an i16
+    let rotation = Quaternion::new(w as f32, x as f32, y as f32, z as f32);
+    UnitQuaternion::try_new(rotation, 0.01)
 }
 
-fn relative(q: UnitQuaternion<f32>, zero: f32) -> UnitQuaternion<f32> {
-    UnitQuaternion::from_axis_angle(&nalgebra::Vector3::z_axis(), -zero) * q
+fn relative(attitude: UnitQuaternion<f32>, yaw_origin: f32) -> UnitQuaternion<f32> {
+    // undo heading around world up so roll and pitch stay put
+    let undo_yaw = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), -yaw_origin);
+    undo_yaw * attitude
 }
 
 impl Orientation {
     pub fn sample(&mut self, at: Instant, imu: Imu, inputs: Option<ArmInputs>) {
-        if !matches!(imu, Imu::Live(_))
-            || self.latest.is_none_or(|(last, _, _)| {
-                at.saturating_duration_since(last) > Duration::from_millis(150)
-            })
-        {
-            self.zero = 0.;
+        // the board starts a fresh estimate after a gap in polling
+        let gap = self
+            .latest
+            .is_none_or(|last| at.saturating_duration_since(last.at) > PREVIEW_IDLE);
+        if gap || !matches!(imu, Imu::Live(_)) {
+            self.yaw_origin = 0.;
         }
-        self.latest = Some((at, imu, inputs));
+        self.latest = Some(Snapshot { at, imu, inputs });
     }
 
     pub fn show(&mut self, ui: &mut Ui, link: &Link, board: &Board, port: &str) {
-        let now = self
-            .playback
-            .request(ui, link, Topic::Imu, Duration::from_millis(40));
+        let now = self.playback.request(ui, link, Topic::Imu, POLL_INTERVAL);
+        // hide stale readings instead of showing a frozen quad
         let latest = self
             .latest
-            .filter(|(at, _, _)| now.saturating_duration_since(*at) < Duration::from_millis(250));
-        let imu = latest.map(|(_, imu, _)| imu);
-        let rx = latest.and_then(|(at, _, inputs)| {
-            inputs.map(|frame| {
-                let age =
-                    u64::from(frame.age_ms) + now.saturating_duration_since(at).as_millis() as u64;
-                (frame, age)
-            })
-        });
+            .filter(|sample| now.saturating_duration_since(sample.at) < STALE);
+        let imu = latest.map(|sample| sample.imu);
+        let rx = latest.and_then(|sample| sample.receiver(now));
+
         ui.horizontal(|ui| {
             ui.heading("Setup");
             ui.weak("USB config / 25 Hz");
@@ -69,26 +89,7 @@ impl Orientation {
                     ui.group(|ui| self.preview(ui, imu));
                 });
                 ui.vertical(|ui| {
-                    theme::card(ui, "Board", |ui| {
-                        let receiver = match rx {
-                            Some((_, age)) if age < RX_TIMEOUT_MS => "CRSF",
-                            Some(_) => "Signal lost",
-                            None => "No frames",
-                        };
-                        Grid::new("board").spacing([14., 10.]).show(ui, |ui| {
-                            for (k, v) in [
-                                ("Target", board.name.as_str()),
-                                ("Firmware", board.firmware.as_str()),
-                                ("IMU", sensors::status(imu)),
-                                ("Receiver", receiver),
-                                ("Motor output", "DShot300"),
-                            ] {
-                                ui.weak(k);
-                                ui.label(v);
-                                ui.end_row();
-                            }
-                        });
-                    });
+                    board_info(ui, board, imu, rx);
                     ui.add_space(5.);
                     theme::card(ui, "Arming checks", |ui| checks(ui, rx));
                     ui.weak(format!("Protocol v{}   {port}", protocol::VERSION));
@@ -98,12 +99,13 @@ impl Orientation {
     }
 
     fn preview(&mut self, ui: &mut Ui, imu: Option<Imu>) {
+        let palette = theme::current(ui);
         let attitude = match imu {
             Some(Imu::Live(sample)) => decode(sample.attitude),
             _ => None,
         };
         ui.horizontal(|ui| {
-            ui.label(theme::bold("Orientation").color(theme::ACCENT));
+            ui.label(theme::bold("Orientation").color(palette.accent));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(attitude.is_some(), egui::Button::new("Zero yaw"))
@@ -111,7 +113,9 @@ impl Orientation {
                     .clicked()
                     && let Some(q) = attitude
                 {
-                    self.zero = q.euler_angles().2;
+                    // only the preview uses this heading
+                    let (_, _, yaw) = q.euler_angles();
+                    self.yaw_origin = yaw;
                 }
             });
         });
@@ -119,32 +123,56 @@ impl Orientation {
         let Some(q) = attitude else {
             ui.add_space(35.);
             ui.vertical_centered(|ui| {
-                ui.colored_label(theme::CONNECTING, sensors::status(imu));
+                ui.colored_label(palette.connecting, sensors::status(imu));
                 ui.weak("Motor setup is still available");
             });
             ui.add_space(35.);
             return;
         };
-        let display = relative(q, self.zero);
+        let display = relative(q, self.yaw_origin);
         quad::show(ui, display);
-        let (r, p, y) = display.euler_angles();
-        ui.columns_const(|columns: &mut [Ui; 3]| {
-            for ((col, (label, value)), (_, color)) in columns
-                .iter_mut()
-                .zip([("Roll", r), ("Pitch", p), ("Relative yaw", y)])
-                .zip(sensors::AXES)
-            {
-                col.vertical_centered(|ui| {
-                    ui.weak(label);
-                    ui.label(
-                        theme::bold(&format!("{:+.1} deg", value.to_degrees()))
-                            .size(16.)
-                            .color(color),
-                    );
-                });
-            }
+        let (roll, pitch, yaw) = display.euler_angles();
+        ui.columns_const(|[left, middle, right]| {
+            angle(left, "Roll", roll, palette.roll);
+            angle(middle, "Pitch", pitch, palette.pitch);
+            angle(right, "Relative yaw", yaw, palette.yaw);
         });
     }
+}
+
+fn angle(ui: &mut Ui, label: &str, radians: f32, color: egui::Color32) {
+    let degrees = radians.to_degrees();
+    ui.vertical_centered(|ui| {
+        ui.weak(label);
+        ui.label(
+            theme::bold(&format!("{degrees:+.1} deg"))
+                .size(16.)
+                .color(color),
+        );
+    });
+}
+
+fn board_info(ui: &mut Ui, board: &Board, imu: Option<Imu>, rx: Option<(ArmInputs, u64)>) {
+    theme::card(ui, "Board", |ui| {
+        let receiver = match rx {
+            Some((_, age)) if age < RX_TIMEOUT_MS => "CRSF",
+            Some(_) => "Signal lost",
+            None => "No frames",
+        };
+        Grid::new("board").spacing([14., 10.]).show(ui, |ui| {
+            for (k, v) in [
+                ("Target", board.name.as_str()),
+                ("Firmware", board.firmware.as_str()),
+                ("IMU", sensors::status(imu)),
+                ("Receiver", receiver),
+                ("Motor output", "DShot300"),
+            ] {
+                ui.weak(k);
+                ui.label(v);
+                ui.end_row();
+            }
+        });
+    });
 }
 
 fn checks(ui: &mut Ui, rx: Option<(ArmInputs, u64)>) {
@@ -153,7 +181,7 @@ fn checks(ui: &mut Ui, rx: Option<(ArmInputs, u64)>) {
         .map(|(frame, _)| frame);
     Grid::new("checks").spacing([14., 10.]).show(ui, |ui| {
         ui.weak("USB config");
-        ui.colored_label(theme::CONNECTING, "Arming locked");
+        ui.colored_label(theme::current(ui).connecting, "Arming locked");
         ui.end_row();
         for (label, value) in [
             (
@@ -177,7 +205,26 @@ fn checks(ui: &mut Ui, rx: Option<(ArmInputs, u64)>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Imu, Instant, Orientation, POLL_INTERVAL, PREVIEW_IDLE, UnitQuaternion};
+    use protocol::ImuSample;
+
+    #[test]
+    fn zero_yaw_only_lasts_for_one_stream() {
+        let mut preview = Orientation::default();
+        let now = Instant::now();
+        let live = Imu::Live(ImuSample {
+            attitude: [32767, 0, 0, 0],
+            gyro_decidps: [0; 3],
+            accel_mg: [0, 0, 1000],
+            bias_mdps: [0; 3],
+        });
+        preview.sample(now, live, None);
+        preview.yaw_origin = 1.;
+        preview.sample(now + POLL_INTERVAL, live, None);
+        assert_eq!(preview.yaw_origin, 1.);
+        preview.sample(now + PREVIEW_IDLE + 2 * POLL_INTERVAL, live, None);
+        assert_eq!(preview.yaw_origin, 0.);
+    }
 
     #[test]
     fn yaw_reset_preserves_tilt_and_rejects_invalid_rotations() {

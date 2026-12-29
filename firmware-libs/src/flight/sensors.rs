@@ -1,10 +1,14 @@
 #![allow(async_fn_in_trait)]
 
-use nalgebra::Vector3;
+use super::{
+    filters,
+    fusion::{Fusion, FusionBuilder, ICM42688, Madgwick},
+};
+use nalgebra::{UnitQuaternion, Vector3};
 
 pub trait ImuRead {
     type Error;
-    /// returns acceleration in m/s^2 and angular rate in rad/s.
+    /// returns acceleration in m/s^2 and angular rate in rad/s
     async fn read(&mut self) -> Result<(Vector3<f32>, Vector3<f32>), Self::Error>;
 }
 
@@ -14,7 +18,54 @@ pub trait ImuReadMag: ImuRead {
     -> Result<(Vector3<f32>, Vector3<f32>, Vector3<f32>), Self::Error>;
 }
 
-// 125 centiseconds at 1 khz. betaflight's 48 counts at +/-2000 dps.
+// the icm driver reports acceleration in m/s^2
+pub const ONE_G: f32 = 9.80665;
+const ACCEL_MIN: f32 = filters::ACCEL_HEALTHY_MIN * ONE_G;
+const ACCEL_MAX: f32 = filters::ACCEL_HEALTHY_MAX * ONE_G;
+
+// flight and setup each own their filter history
+pub struct AttitudeEstimator {
+    accel_filter: filters::Lpf3,
+    fusion: Fusion<ICM42688, Madgwick>,
+}
+
+impl Default for AttitudeEstimator {
+    fn default() -> Self {
+        Self {
+            accel_filter: filters::Lpf3::new_two_pole(filters::ACCEL_LPF_HZ),
+            fusion: FusionBuilder::new().icm42688().madgwick().build(),
+        }
+    }
+}
+
+pub struct Estimate {
+    pub attitude: UnitQuaternion<f32>,
+    pub accel_norm: f32,
+    pub used_accel: bool,
+}
+
+impl AttitudeEstimator {
+    // dt in seconds, gyro already has the startup bias removed
+    pub fn update(&mut self, dt: f32, accel: Vector3<f32>, gyro: Vector3<f32>) -> Estimate {
+        let filtered = self.accel_filter.update(accel, dt);
+        let accel_norm = filtered.norm();
+        // only use accel for tilt when it looks like gravity
+        let used_accel = (ACCEL_MIN..=ACCEL_MAX).contains(&accel_norm);
+        // passing zero tells madgwick to go by gyro alone this tick
+        let gravity = if used_accel {
+            filtered
+        } else {
+            Vector3::zeros()
+        };
+        Estimate {
+            attitude: self.fusion.update(dt, gravity, gyro),
+            accel_norm,
+            used_accel,
+        }
+    }
+}
+
+// betaflight uses 125 centiseconds and 48 counts at +/-2000 dps
 pub const CALIBRATION_SAMPLES: u16 = 1250;
 const MOTION: f32 = (48.0_f32 * 2000.0 / 32768.0).to_radians();
 
@@ -60,6 +111,33 @@ impl GyroCalibration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_bad_gravity_but_keeps_integrating_turns() {
+        let mut estimator = AttitudeEstimator::default();
+        let sample = estimator.update(0.001, Vector3::x() * (2. * ONE_G), Vector3::z());
+        assert!(!sample.used_accel);
+        assert_eq!(sample.accel_norm, 2. * ONE_G);
+        let (roll, pitch, yaw) = sample.attitude.euler_angles();
+        assert_eq!((roll, pitch), (0., 0.));
+        assert!((yaw - 0.001).abs() < 1e-6);
+    }
+
+    #[test]
+    fn checks_filtered_accel_and_keeps_sessions_independent() {
+        let mut flight = AttitudeEstimator::default();
+        let mut setup = AttitudeEstimator::default();
+        let still = Vector3::z() * ONE_G;
+        let bump = still * 1.5;
+        let gyro = Vector3::zeros();
+        assert!(flight.update(0.001, still, gyro).used_accel);
+        assert!(flight.update(0.001, bump, gyro).used_accel);
+        assert!(!setup.update(0.001, bump, gyro).used_accel);
+        for _ in 0..100 {
+            flight.update(0.001, bump, gyro);
+        }
+        assert!(!flight.update(0.001, bump, gyro).used_accel);
+    }
 
     fn window(a: Vector3<f32>, b: Vector3<f32>) -> GyroCalibration {
         let mut cal = GyroCalibration::default();

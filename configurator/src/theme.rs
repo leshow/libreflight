@@ -1,4 +1,4 @@
-//! colors that mean something, everything else is egui's dark theme
+//! map the palette to the ui and let egui handle the rest
 
 use std::sync::Arc;
 
@@ -7,20 +7,55 @@ use eframe::egui::{
     Theme, Ui,
 };
 
-/// titles and whatever is selected
-pub const ACCENT: Color32 = Color32::from_rgb(0x40, 0xB8, 0xD0);
+use crate::colors;
 
-/// status color while connected
-pub const CONNECTED: Color32 = Color32::from_rgb(0x54, 0xBE, 0x6C);
-/// status color while waiting for the board
-pub const CONNECTING: Color32 = Color32::from_rgb(0xEE, 0xB2, 0x42);
-/// status color when something went wrong
-pub const ERROR: Color32 = Color32::from_rgb(0xF0, 0x70, 0x68);
+macro_rules! palette {
+    ($($role:ident: ($light:expr, $dark:expr)),+ $(,)?) => {
+        pub struct Palette {
+            $(pub $role: Color32,)+
+        }
 
-/// button fill, dark enough for white text
-pub const CONNECT_BUTTON: Color32 = Color32::from_rgb(0x24, 0x7E, 0x3E);
-/// button fill, dark enough for white text
-pub const DISCONNECT_BUTTON: Color32 = Color32::from_rgb(0xB2, 0x34, 0x30);
+        pub const LIGHT: Palette = Palette { $($role: $light,)+ };
+        pub const DARK: Palette = Palette { $($role: $dark,)+ };
+    };
+}
+
+palette! {
+    // role                 light                 dark
+    accent:            (colors::TEAL,          colors::CYAN),
+    connected:         (colors::PINE_GREEN,    colors::GREEN),
+    connecting:        (colors::OCHRE,         colors::AMBER),
+    error:             (colors::BRICK_RED,     colors::CORAL),
+    connect_button:    (colors::FOREST_GREEN,  colors::FOREST_GREEN),
+    disconnect_button: (colors::BRICK_RED,     colors::BRICK_RED),
+    button_text:       (colors::WHITE,         colors::WHITE),
+
+    // axes match across setup, sensors and receiver
+    roll:              (colors::TEAL,          colors::CYAN),
+    pitch:             (colors::BURNT_ORANGE,  colors::APRICOT),
+    yaw:               (colors::VIOLET,        colors::LAVENDER),
+    throttle:          (colors::PINE_GREEN,    colors::GREEN),
+
+    // quad preview
+    background:        (colors::ICE_BLUE,      colors::MIDNIGHT_BLUE),
+    grid:              (colors::MIST_BLUE,     colors::DARK_NAVY),
+    motor:             (colors::DARK_SLATE,    colors::DARK_SLATE),
+    arm:               (colors::STEEL_BLUE,    colors::BLUE_GRAY),
+    lower_plate:       (colors::DARK_SLATE,    colors::SLATE),
+    upper_plate:       (colors::BLUE_GRAY,     colors::STEEL_BLUE),
+    rear_prop:         (colors::STEEL_BLUE,    colors::SILVER_BLUE),
+    prop_cap:          (colors::WHITE,         colors::OFF_WHITE),
+    nose_arrow:        (colors::WHITE,         colors::WHITE),
+}
+
+pub fn current(ui: &Ui) -> &'static Palette {
+    // use the same resolved style as the surrounding widgets
+    if ui.visuals().dark_mode {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
 
 /// egui is a bit small by default, this scales text and spacing together
 const ZOOM: f32 = 1.2;
@@ -30,22 +65,23 @@ const PADDING: i8 = 12;
 
 const SEMIBOLD: &str = "semibold";
 
-/// Sets up the look, call it once at startup
+/// set up both styles once so switching keeps the same fonts
 pub fn apply(ctx: &Context) {
     ctx.set_fonts(fonts());
-    ctx.set_theme(Theme::Dark);
     ctx.set_zoom_factor(ZOOM);
-    ctx.style_mut_of(Theme::Dark, |style| {
-        if let Some(heading) = style.text_styles.get_mut(&TextStyle::Heading) {
-            heading.family = FontFamily::Name(SEMIBOLD.into());
-        }
-        let visuals = &mut style.visuals;
-        // the default grey is hard to read
-        visuals.widgets.noninteractive.fg_stroke.color = visuals.strong_text_color();
-        let selection = &mut visuals.selection;
-        selection.bg_fill = ACCENT.gamma_multiply(0.3); // see through, so text stays readable
-        selection.stroke = Stroke::new(1.0, ACCENT);
-    });
+    for (mode, palette) in [(Theme::Light, &LIGHT), (Theme::Dark, &DARK)] {
+        ctx.style_mut_of(mode, |style| {
+            if let Some(heading) = style.text_styles.get_mut(&TextStyle::Heading) {
+                heading.family = FontFamily::Name(SEMIBOLD.into());
+            }
+            let visuals = &mut style.visuals;
+            // the default grey is hard to read
+            visuals.widgets.noninteractive.fg_stroke.color = visuals.strong_text_color();
+            let selection = &mut visuals.selection;
+            selection.bg_fill = palette.accent.gamma_multiply(0.3); // see through, so text stays readable
+            selection.stroke = Stroke::new(1.0, palette.accent);
+        });
+    }
 }
 
 // inter comes first, egui's own fonts fill in whatever it doesn't have
@@ -71,7 +107,7 @@ pub fn bold(text: &str) -> RichText {
     RichText::new(text).family(FontFamily::Name(SEMIBOLD.into()))
 }
 
-/// Background for the header and tabs, darker than the content
+/// background for the header and tabs
 pub fn bar(ui: &Ui) -> Frame {
     content(ui).fill(ui.visuals().extreme_bg_color)
 }
@@ -88,10 +124,36 @@ pub fn card<F: FnOnce(&mut Ui)>(ui: &mut Ui, title: &str, content: F) {
     frame.fill(style.visuals.faint_bg_color).show(ui, |ui| {
         ui.vertical(|ui| {
             ui.set_width(CARD_WIDTH);
-            ui.label(bold(title).color(ACCENT));
+            ui.label(bold(title).color(current(ui).accent));
             ui.separator();
             // so two cards can use the same ids inside
             ui.push_id(title, content);
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{self, Context, Theme, ThemePreference};
+
+    #[test]
+    fn custom_colors_follow_the_resolved_egui_style() {
+        let ctx = Context::default();
+        super::apply(&ctx);
+        assert_eq!(ctx.options(|o| o.theme_preference), ThemePreference::System);
+        for (system, palette) in [(Theme::Light, &super::LIGHT), (Theme::Dark, &super::DARK)] {
+            let input = egui::RawInput {
+                system_theme: Some(system),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let current = super::current(ui);
+                assert_eq!(current.accent, palette.accent);
+                assert_eq!(current.background, palette.background);
+                assert_eq!(current.pitch, palette.pitch);
+                assert_eq!(ui.visuals().selection.stroke.color, palette.accent);
+            });
+            output.textures_delta.clear();
+        }
+    }
 }

@@ -1,25 +1,25 @@
-//! sampled only while setup or sensors is polling in config mode
+//! config mode only, usb asks for samples and reads the latest reply
 
 use crate::{
-    imu::State,
+    imu::{Calibrated, State},
     usb::{IMU, IMU_REQUEST},
 };
 use embassy_rp::gpio::Input;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_hal_async::spi::SpiDevice;
-use libs::flight::{filters, fusion::FusionBuilder, sensors::ImuRead};
-use nalgebra::Vector3;
+use libs::flight::{
+    fusion::RAD_TO_DEG,
+    sensors::{AttitudeEstimator, ImuRead, ONE_G},
+};
+use nalgebra::{UnitQuaternion, Vector3};
 use protocol::{Imu, ImuSample};
 
-const G: f32 = 9.80665;
 const IDLE: Duration = Duration::from_millis(150);
+const READ_TIMEOUT: Duration = Duration::from_millis(20);
+const PUBLISH_INTERVAL: Duration = Duration::from_millis(10);
 
 fn publish(data: Imu) {
     IMU.sender().send((data, Instant::now()));
-}
-
-fn scaled(v: Vector3<f32>, factor: f32) -> [i16; 3] {
-    [v.x, v.y, v.z].map(|x| libm::roundf(x * factor) as i16)
 }
 
 pub(super) async fn run<D: SpiDevice>(mut state: State<D>, mut int1: Input<'static>)
@@ -27,76 +27,104 @@ where
     D::Error: defmt::Format,
 {
     loop {
-        let mut requested = IMU_REQUEST.wait().await;
+        // stay asleep until setup or sensors asks for a preview
+        let requested = IMU_REQUEST.wait().await;
         if requested.elapsed() >= IDLE {
             continue;
         }
-        let mut sensor = match state {
+
+        match &mut state {
             State::Missing => {
                 publish(Imu::Missing);
                 return;
             }
             State::Pending(_) => {
+                // retry one window at a time while the tab is open
                 publish(Imu::Calibrating);
                 state = state.calibrate(&mut int1).await;
-                continue;
             }
-            State::Ready(sensor) => sensor,
-        };
-        let bias_mdps = scaled(sensor.bias().offset(), 1000.0_f32.to_degrees());
-        let mut fusion = FusionBuilder::new().icm42688().madgwick().build();
-        let mut filter = filters::Lpf3::new_two_pole(filters::ACCEL_LPF_HZ);
-        let mut last = Instant::now();
-        let mut sent = None;
-        publish(Imu::Starting);
-
-        let stream = async {
-            sensor.reset_fifo().await.ok()?;
-            while requested.elapsed() < IDLE {
-                let read = async {
-                    int1.wait_for_high().await;
-                    sensor.read().await
-                };
-                let (accel, gyro) = embassy_time::with_timeout(Duration::from_millis(20), read)
-                    .await
-                    .ok()?
-                    .ok()?;
-                let now = Instant::now();
-                let dt = now.duration_since(last).as_micros() as f32 * 1e-6;
-                last = now;
-                let filtered = filter.update(accel, dt);
-                let gravity = if (filters::ACCEL_HEALTHY_MIN..=filters::ACCEL_HEALTHY_MAX)
-                    .contains(&(filtered.norm() / G))
-                {
-                    filtered
-                } else {
-                    Vector3::zeros()
-                };
-                let q = fusion.update(dt, gravity, gyro);
-                if let Some(at) = IMU_REQUEST.try_take() {
-                    requested = at;
-                }
-                // limit cross-core copies and conversion to 100 hz
-                if sent.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(10)) {
-                    if !q.coords.iter().all(|v| v.is_finite()) {
-                        return None;
-                    }
-                    publish(Imu::Live(ImuSample {
-                        attitude: [q.w, q.i, q.j, q.k]
-                            .map(|v| libm::roundf(v * f32::from(i16::MAX)) as i16),
-                        gyro_decidps: scaled(gyro, 10.0_f32.to_degrees()),
-                        accel_mg: scaled(accel, 1000. / G),
-                        bias_mdps,
-                    }));
-                    sent = Some(now);
+            State::Ready(sensor) => {
+                publish(Imu::Starting);
+                if stream(sensor, &mut int1, requested).await.is_err() {
+                    publish(Imu::Fault);
+                    Timer::after(IDLE).await;
                 }
             }
-            Some(())
-        };
-        if stream.await.is_none() {
-            publish(Imu::Fault);
-            Timer::after_millis(150).await;
         }
-        state = State::Ready(sensor);
     }
+}
+
+// a timeout, bad read or invalid attitude all restart the preview
+struct SensorFault;
+
+async fn stream<D: SpiDevice>(
+    sensor: &mut Calibrated<D>,
+    int1: &mut Input<'_>,
+    mut last_request: Instant,
+) -> Result<(), SensorFault>
+where
+    D::Error: defmt::Format,
+{
+    // discard samples from while the tab was closed
+    sensor.reset_fifo().await.map_err(|_| SensorFault)?;
+    let mut estimator = AttitudeEstimator::default();
+    let bias_mdps = scaled(sensor.bias().offset(), RAD_TO_DEG * 1000.);
+    let mut last_sample = Instant::now();
+    let mut last_publish = None;
+
+    while last_request.elapsed() < IDLE {
+        // bound the wait for both the interrupt and the spi read
+        let read = async {
+            int1.wait_for_high().await;
+            sensor.read().await
+        };
+        let Ok(Ok((accel, gyro))) = embassy_time::with_timeout(READ_TIMEOUT, read).await else {
+            return Err(SensorFault);
+        };
+
+        // feed every sample to the same estimator flight uses
+        let now = Instant::now();
+        let dt = now.duration_since(last_sample).as_micros() as f32 / 1_000_000.;
+        last_sample = now;
+        let estimate = estimator.update(dt, accel, gyro);
+
+        // each poll keeps the preview alive a little longer
+        if let Some(at) = IMU_REQUEST.try_take() {
+            last_request = at;
+        }
+
+        // cap cross-core copies at 100 hz while the imu runs at 1 khz
+        if last_publish.is_some_and(|at| now.duration_since(at) < PUBLISH_INTERVAL) {
+            continue;
+        }
+        let sample = snapshot(estimate.attitude, gyro, accel, bias_mdps)?;
+        publish(Imu::Live(sample));
+        last_publish = Some(now);
+    }
+    Ok(())
+}
+
+fn scaled(v: Vector3<f32>, factor: f32) -> [i16; 3] {
+    [v.x, v.y, v.z].map(|x| libm::roundf(x * factor) as i16)
+}
+
+// pack the rotation and readings into one usb frame
+fn snapshot(
+    attitude: UnitQuaternion<f32>,
+    gyro: Vector3<f32>,
+    accel: Vector3<f32>,
+    bias_mdps: [i16; 3],
+) -> Result<ImuSample, SensorFault> {
+    if !attitude.coords.iter().all(|v| v.is_finite()) {
+        return Err(SensorFault);
+    }
+    // the app expects the scalar first
+    let rotation = [attitude.w, attitude.i, attitude.j, attitude.k];
+    Ok(ImuSample {
+        attitude: rotation.map(|v| libm::roundf(v * f32::from(i16::MAX)) as i16),
+        gyro_decidps: scaled(gyro, RAD_TO_DEG * 10.),
+        // show the original accel so vibration stays visible
+        accel_mg: scaled(accel, 1000. / ONE_G),
+        bias_mdps,
+    })
 }

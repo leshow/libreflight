@@ -23,7 +23,7 @@ pub fn uart_config() -> UartConfig {
 
 // reads CRSF frames from EP2 receiver
 #[embassy_executor::task]
-pub async fn read_radio(mut rx: UartRx<'static, Async>) {
+pub async fn run(mut rx: UartRx<'static, Async>) {
     let mut parser = PacketParser::<64>::new();
     // only log when a channel value actually changes
     let mut last: Option<[u16; 16]> = None;

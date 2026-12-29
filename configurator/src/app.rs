@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Align, Button, CentralPanel, Color32, ComboBox, Context, Frame, Layout, Panel, RichText, Ui,
-    Vec2, vec2,
+    self, Align, Button, CentralPanel, Color32, ComboBox, Context, Frame, Layout, Panel, RichText,
+    Ui, Vec2,
 };
 use serialport::{SerialPortType, UsbPortInfo};
 
@@ -20,7 +20,7 @@ const PORT_REFRESH: Duration = Duration::from_secs(1);
 const STATUS_STRIP_HEIGHT: f32 = 3.0;
 const TABS_WIDTH: f32 = 130.0;
 const PORT_PICKER_WIDTH: f32 = 210.0;
-const CONNECT_SIZE: Vec2 = vec2(100.0, 28.0);
+const CONNECT_SIZE: Vec2 = egui::vec2(100.0, 28.0);
 
 /// a usb serial port
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,26 +170,27 @@ impl App {
 
     /// color and text for the current state
     fn status(&self, ui: &Ui) -> (Color32, String) {
+        let palette = theme::current(ui);
         match &self.state {
             State::Disconnected => (ui.visuals().weak_text_color(), "not connected".into()),
-            State::Connecting(_) => (theme::CONNECTING, "connecting...".into()),
+            State::Connecting(_) => (palette.connecting, "connecting...".into()),
             State::Connected(session) => (
-                theme::CONNECTED,
+                palette.connected,
                 format!("connected to {}", session.board.name),
             ),
-            State::Failed(reason) => (theme::ERROR, reason.clone()),
+            State::Failed(reason) => (palette.error, reason.clone()),
         }
     }
 
     fn header(&mut self, ui: &mut Ui) {
         // as tall as the button, so the title lines up with it
-        let size = vec2(ui.available_width(), CONNECT_SIZE.y);
+        let size = egui::vec2(ui.available_width(), CONNECT_SIZE.y);
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
             ui.horizontal(|ui| {
                 // one word in two colors, so no gap
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.heading("libre");
-                ui.heading(RichText::new("flight").color(theme::ACCENT));
+                ui.heading(RichText::new("flight").color(theme::current(ui).accent));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.connect_button(ui);
@@ -199,11 +200,12 @@ impl App {
     }
 
     fn connect_button(&mut self, ui: &mut Ui) {
+        let palette = theme::current(ui);
         let (text, color) = match self.state.link() {
-            Some(_) => ("disconnect", theme::DISCONNECT_BUTTON),
-            None => ("connect", theme::CONNECT_BUTTON),
+            Some(_) => ("disconnect", palette.disconnect_button),
+            None => ("connect", palette.connect_button),
         };
-        let button = Button::new(theme::bold(text).color(Color32::WHITE))
+        let button = Button::new(theme::bold(text).color(palette.button_text))
             .fill(color)
             .min_size(CONNECT_SIZE);
         let enabled = self.state.link().is_some() || self.selected.is_some();
@@ -255,6 +257,11 @@ impl App {
                 tabs::navigation(ui, None);
             }
         }
+        // keep the selector at the bottom even without a board
+        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+            egui::global_theme_preference_buttons(ui);
+            ui.separator();
+        });
     }
 
     fn content(&mut self, ui: &mut Ui) {
@@ -284,6 +291,69 @@ fn welcome(ui: &mut Ui) {
 mod tests {
     use super::*;
     use crate::link::MotorReply;
+
+    #[test]
+    fn sidebar_switches_themes_and_can_follow_the_system_again() {
+        use eframe::App as _;
+        use egui::{Theme, ThemePreference};
+
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        let mut app = App::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut render = |system, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 350.),
+                )),
+                system_theme: Some(system),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            output.textures_delta.clear();
+            output
+        };
+        render(Theme::Dark, vec![]);
+        let mut screen = render(Theme::Dark, vec![]);
+        for (choice, expected) in [
+            (ThemePreference::Light, Theme::Light),
+            (ThemePreference::Dark, Theme::Dark),
+            (ThemePreference::System, Theme::Dark),
+        ] {
+            let pos = screen
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == choice.icon() => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("theme button");
+            assert!(pos.x < TABS_WIDTH && pos.y > 280., "button at {pos:?}");
+            for pressed in [true, false] {
+                render(
+                    Theme::Dark,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            screen = render(Theme::Dark, vec![]);
+            assert_eq!(ctx.options(|o| o.theme_preference), choice);
+            assert_eq!(ctx.theme(), expected);
+        }
+        render(Theme::Light, vec![]);
+        assert_eq!(ctx.theme(), Theme::Light);
+    }
 
     #[test]
     fn duplicate_connected_preserves_the_motor_tab() {

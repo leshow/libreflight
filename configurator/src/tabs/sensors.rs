@@ -1,15 +1,9 @@
 //! desktop history of bias-corrected rates and unfiltered acceleration
 
 use crate::{graph::Graph, link::Link, telemetry::Playback, theme};
-use eframe::egui::{Color32, ScrollArea, Ui};
+use eframe::egui::{ScrollArea, Ui};
 use protocol::{Imu, ImuSample, Topic};
 use std::time::{Duration, Instant};
-
-pub const AXES: [(&str, Color32); 3] = [
-    ("X", theme::ACCENT),
-    ("Y", Color32::from_rgb(255, 179, 106)),
-    ("Z", Color32::from_rgb(187, 154, 250)),
-];
 
 pub fn status(imu: Option<Imu>) -> &'static str {
     match imu {
@@ -40,6 +34,7 @@ fn accel(data: ImuSample) -> [f32; 3] {
 
 impl Sensors {
     pub fn sample(&mut self, at: Instant, imu: Imu) {
+        // ignore replies already in flight when pause was clicked
         if self.playback.paused() {
             return;
         }
@@ -57,13 +52,14 @@ impl Sensors {
     }
 
     pub fn show(&mut self, ui: &mut Ui, link: &Link) {
+        let palette = theme::current(ui);
         let now = ui
             .horizontal_wrapped(|ui| {
                 ui.heading("Sensors");
                 ui.weak("1 kHz IMU / 50 Hz preview");
                 let now = self.playback.poll(ui, link, Topic::Imu);
                 if self.playback.paused() {
-                    ui.colored_label(theme::CONNECTING, "Paused");
+                    ui.colored_label(palette.connecting, "Paused");
                 }
                 now
             })
@@ -71,30 +67,51 @@ impl Sensors {
         ui.add_space(6.);
         let imu = self.current(now);
         let Some(Imu::Live(data)) = imu else {
-            ui.colored_label(theme::CONNECTING, status(imu));
+            ui.colored_label(palette.connecting, status(imu));
             return;
         };
-        ScrollArea::vertical().show(ui,|ui|{
-            for (title,graph,values,min) in [
-                ("Gyroscope (deg/s)", &mut self.gyro, gyro(data), 5.),
-                ("Accelerometer (g)", &mut self.accel, accel(data), 2.),
-            ] {
-                ui.push_id(title,|ui|ui.group(|ui|{
-                    ui.horizontal_wrapped(|ui|{
-                        ui.label(theme::bold(title));
-                        graph.window(ui);
-                        for ((name,color),v) in AXES.into_iter().zip(values) {
-                            ui.colored_label(color,format!("{name} {v:+.3}"));
-                        }
-                    });
-                    graph.show(ui,now,AXES,min);
-                }));
-            }
-            let magnitude=nalgebra::Vector3::from(accel(data)).norm();
-            let [x,y,z]=data.bias_mdps.map(|v|f32::from(v)/1000.);
-            ui.weak(format!("Acceleration {magnitude:.3} g     Gyro bias (deg/s)     X {x:+.3}    Y {y:+.3}    Z {z:+.3}"));
+        ScrollArea::vertical().show(ui, |ui| {
+            let acceleration = accel(data);
+            chart(ui, now, "Gyroscope (deg/s)", &mut self.gyro, gyro(data), 5.);
+            chart(ui, now, "Accelerometer (g)", &mut self.accel, acceleration, 2.);
+
+            // at rest the total should be close to one g at any tilt
+            let magnitude = nalgebra::Vector3::from(acceleration).norm();
+            let [x,y,z] = data.bias_mdps.map(|v| f32::from(v) / 1000.);
+            ui.weak(format!(
+                "Acceleration {magnitude:.3} g     Gyro bias (deg/s)     X {x:+.3}    Y {y:+.3}    Z {z:+.3}"
+            ));
         });
     }
+}
+
+fn chart(
+    ui: &mut Ui,
+    now: Instant,
+    title: &str,
+    graph: &mut Graph<3>,
+    values: [f32; 3],
+    min_range: f32,
+) {
+    let palette = theme::current(ui);
+    let axes = [
+        ("X", palette.roll),
+        ("Y", palette.pitch),
+        ("Z", palette.yaw),
+    ];
+    // keep each chart's buttons independent
+    ui.push_id(title, |ui| {
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::bold(title));
+                graph.window(ui);
+                for ((name, color), value) in axes.into_iter().zip(values) {
+                    ui.colored_label(color, format!("{name} {value:+.3}"));
+                }
+            });
+            graph.show(ui, now, axes, min_range);
+        });
+    });
 }
 
 #[cfg(test)]

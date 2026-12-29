@@ -1,16 +1,19 @@
 //! read-only view of the controls consumed by flight
 
 use crate::{graph::Graph, link::Link, telemetry::Playback, theme};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui};
 use protocol::{RX_TIMEOUT_MS, ReceiverSample, Switch, Topic};
 use std::time::{Duration, Instant};
 
-const AXES: [(&str, Color32); 4] = [
-    ("Roll", theme::ACCENT),
-    ("Pitch", Color32::from_rgb(255, 179, 106)),
-    ("Throttle", theme::CONNECTED),
-    ("Yaw", Color32::from_rgb(187, 154, 250)),
-];
+fn axes(ui: &Ui) -> [(&'static str, Color32); 4] {
+    let palette = theme::current(ui);
+    [
+        ("Roll", palette.roll),
+        ("Pitch", palette.pitch),
+        ("Throttle", palette.throttle),
+        ("Yaw", palette.yaw),
+    ]
+}
 
 #[derive(Default)]
 pub struct Receiver {
@@ -71,13 +74,14 @@ impl Receiver {
     }
 
     pub fn show(&mut self, ui: &mut Ui, link: &Link) {
+        let palette = theme::current(ui);
         let now = ui
             .horizontal(|ui| {
                 ui.heading("Receiver");
                 ui.weak("CRSF / 25 Hz");
                 let now = self.playback.poll(ui, link, Topic::Receiver);
                 if self.playback.paused() {
-                    ui.colored_label(theme::CONNECTING, "Paused");
+                    ui.colored_label(palette.connecting, "Paused");
                 }
                 now
             })
@@ -89,14 +93,14 @@ impl Receiver {
                     ui.weak("Waiting for telemetry");
                 }
                 Signal::NoFrames => {
-                    ui.colored_label(theme::CONNECTING, "Waiting for CRSF frames");
+                    ui.colored_label(palette.connecting, "Waiting for CRSF frames");
                 }
                 Signal::Lost => {
-                    ui.colored_label(theme::ERROR, "Receiver signal lost");
+                    ui.colored_label(palette.error, "Receiver signal lost");
                 }
                 Signal::Live(frame, age) => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(theme::CONNECTED, format!("Last frame {age} ms ago"));
+                        ui.colored_label(palette.connected, format!("Last frame {age} ms ago"));
                         ui.weak("Config mode / arming locked");
                     });
                     ui.add_space(6.);
@@ -114,10 +118,10 @@ impl Receiver {
             ui.add_space(8.);
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::bold("Input history (%)").color(theme::ACCENT));
+                    ui.label(theme::bold("Input history (%)").color(theme::current(ui).accent));
                     self.history.window(ui);
                 });
-                self.history.show(ui, now, AXES, 100.);
+                self.history.show(ui, now, axes(ui), 100.);
             });
         });
     }
@@ -125,9 +129,9 @@ impl Receiver {
 
 fn channels(ui: &mut Ui, frame: ReceiverSample) {
     ui.group(|ui| {
-        ui.label(theme::bold("Channels (%)").color(theme::ACCENT));
+        ui.label(theme::bold("Channels (%)").color(theme::current(ui).accent));
         ui.separator();
-        for (((name, color), value), minimum) in AXES
+        for (((name, color), value), minimum) in axes(ui)
             .into_iter()
             .zip(percent(frame))
             .zip([-100., -100., 0., -100.])
@@ -153,13 +157,13 @@ fn channels(ui: &mut Ui, frame: ReceiverSample) {
 }
 
 fn bar(ui: &mut Ui, name: &str, fraction: f32, text: &str, color: Color32) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.), Sense::hover());
     let painter = ui.painter();
     let font = FontId::proportional(12.);
     let mid = row.center().y;
     let track = Rect::from_min_max(
-        pos2(row.left() + 73., mid - 4.),
-        pos2(row.right() - 47., mid + 4.),
+        egui::pos2(row.left() + 73., mid - 4.),
+        egui::pos2(row.right() - 47., mid + 4.),
     );
     painter.text(
         row.left_center(),
@@ -171,7 +175,7 @@ fn bar(ui: &mut Ui, name: &str, fraction: f32, text: &str, color: Color32) {
     painter.rect_filled(track, 3., ui.visuals().extreme_bg_color);
     let fill = Rect::from_min_size(
         track.min,
-        vec2(track.width() * fraction.clamp(0., 1.), track.height()),
+        egui::vec2(track.width() * fraction.clamp(0., 1.), track.height()),
     );
     painter.rect_filled(fill, 3., color);
     painter.text(
@@ -186,7 +190,7 @@ fn bar(ui: &mut Ui, name: &str, fraction: f32, text: &str, color: Color32) {
 fn sticks(ui: &mut Ui, frame: ReceiverSample) {
     let [roll, pitch, throttle, yaw] = percent(frame);
     ui.group(|ui| {
-        ui.label(theme::bold("Sticks / Mode 2").color(theme::ACCENT));
+        ui.label(theme::bold("Sticks / Mode 2").color(theme::current(ui).accent));
         ui.separator();
         ui.columns_const(|[left, right]| {
             stick(left, "Yaw / Throttle", yaw, throttle * 2. - 100.);
@@ -204,15 +208,16 @@ fn sticks(ui: &mut Ui, frame: ReceiverSample) {
 fn stick(ui: &mut Ui, label: &str, x: f32, y: f32) {
     ui.vertical_centered(|ui| {
         let side = ui.available_width().min(125.);
-        let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
         let painter = ui.painter();
         let grid = Stroke::new(1., ui.visuals().widgets.noninteractive.bg_stroke.color);
         painter.rect_filled(rect, 10., ui.visuals().extreme_bg_color);
         painter.hline(rect.x_range(), rect.center().y, grid);
         painter.vline(rect.center().x, rect.y_range(), grid);
         painter.circle_stroke(rect.center(), side * 0.35, grid);
-        let offset = vec2(x.clamp(-100., 100.), -y.clamp(-100., 100.)) * (side * 0.5 - 8.) / 100.;
-        painter.circle_filled(rect.center() + offset, 6., theme::ACCENT);
+        let offset =
+            egui::vec2(x.clamp(-100., 100.), -y.clamp(-100., 100.)) * (side * 0.5 - 8.) / 100.;
+        painter.circle_filled(rect.center() + offset, 6., theme::current(ui).accent);
         ui.small(label);
     });
 }
@@ -265,7 +270,10 @@ mod tests {
         for width in [415., 620.] {
             rx.sample(Instant::now(), Some(FRAME));
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 900.))),
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 900.),
+                )),
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| rx.show(ui, &link));

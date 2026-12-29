@@ -119,7 +119,7 @@ where
         move || {
             let ex = EX1.init(Executor::new());
             ex.run(|spawner| {
-                spawner.spawn(radio::read_radio(radio()).expect("failed to run radio"));
+                spawner.spawn(radio::run(radio()).expect("failed to run radio"));
                 spawner.spawn(usb::run(usb(), name).expect("failed to run usb"));
             });
         },
