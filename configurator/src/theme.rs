@@ -15,8 +15,8 @@ macro_rules! palette {
             $(pub $role: Color32,)+
         }
 
-        pub const LIGHT: Palette = Palette { $($role: $light,)+ };
-        pub const DARK: Palette = Palette { $($role: $dark,)+ };
+        pub static LIGHT: Palette = Palette { $($role: $light,)+ };
+        pub static DARK: Palette = Palette { $($role: $dark,)+ };
     };
 }
 
