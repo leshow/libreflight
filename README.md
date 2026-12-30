@@ -12,7 +12,13 @@ Aims to run on the [libreFC](https://github.com/leshow/libreFC) board & [libreES
 ```sh
 git submodule update --init # our embassy-dshot fork
 cd firmware && cargo build --release
-cd firmware-libs && cargo test
+```
+
+Common commands are in the `justfile`. Install [just](https://github.com/casey/just), then:
+
+```sh
+just      # list the commands
+just test # run all the host tests
 ```
 
 Split out of [embassy_drone](https://github.com/leshow/embassy_drone) with history.

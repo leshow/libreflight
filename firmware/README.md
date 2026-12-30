@@ -162,6 +162,14 @@ Or, once SWD is soldered up to a debug probe, flash and get live `defmt` output:
 cargo flash-probe --bin mini_zero # or libre_fc
 ```
 
+With [just](https://github.com/casey/just) installed, these work from anywhere in the repo:
+
+```sh
+just flash mini_zero  # same as flash-probe above
+just attach mini_zero # reattach logging to a running board
+just reset            # reset the board over the probe
+```
+
 ### Setting up the debug probe
 
 For a Raspberry Pi Debug Probe or other CMSIS-DAP-compatible probe:

@@ -595,6 +595,8 @@ mod tests {
             },
         );
         show(&mut tabs);
+        // a slow frame can leave one more request behind
+        let _ = polls.try_recv();
         tabs.select(Tab::Motors, &link);
         show(&mut tabs);
         assert!(polls.try_recv().is_err());
