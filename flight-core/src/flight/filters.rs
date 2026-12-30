@@ -9,11 +9,10 @@ use crate::flight::fusion;
 // software-fusion path - the DMP does its own on-chip fusion from uncorrected raw readings.
 pub const MOUNT_TILT_ROLL_RAD: f32 = 1.15 * fusion::DEG_TO_RAD;
 
-// cutoff for the gyro rate filter and the rate PIDs' D-term filter - matches flix's
-// ratesFilter/RATES_D_LPF_ALPHA, both ~40 Hz. Bench testing (no motors spinning) couldn't
-// surface the need for this - real prop/motor vibration lands well inside this band and was
-// feeding straight into the rate loop unfiltered, confirmed by real-flight logs showing motor
-// output saturating (0 <-> max) once real thrust builds up, despite a clean low-throttle ramp
+// single pole for rate control, about 1.1 ms of low frequency lag at 1 khz
+pub const GYRO_LPF_HZ: f32 = 100.0;
+
+// extra smoothing on d since differentiation amplifies noise
 pub const RATE_LPF_HZ: f32 = 40.0;
 
 // same idea, applied to accel instead of gyro rate - matches betaflight's acceleration.c
@@ -91,5 +90,39 @@ impl Lpf3 {
             self.state += lpf_alpha(self.cutoff_hz, dt) * (input - self.state);
         }
         self.state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GYRO_LPF_HZ, Lpf3};
+    use nalgebra::Vector3;
+
+    const DT: f32 = 0.001;
+
+    #[test]
+    fn gyro_starts_on_the_sample_and_tracks_a_steady_rate() {
+        let mut filter = Lpf3::new(GYRO_LPF_HZ);
+        let rate = Vector3::new(1.0, -2.0, 3.0);
+        assert_eq!(filter.update(rate, DT), rate);
+        let step = filter.update(-rate, DT);
+        assert!(step.x > 0.0 && step.x < rate.x);
+        for _ in 0..30 {
+            filter.update(-rate, DT);
+        }
+        assert!((filter.update(-rate, DT) + rate).norm() < 1e-5);
+    }
+
+    #[test]
+    fn gyro_attenuates_alternating_samples_without_cross_axis_leakage() {
+        let mut filter = Lpf3::new(GYRO_LPF_HZ);
+        for _ in 0..30 {
+            filter.update(Vector3::x(), DT);
+            filter.update(-Vector3::x(), DT);
+        }
+        let out = filter.update(Vector3::x(), DT);
+        assert!(out.x > 0.0 && out.x < 0.35);
+        assert_eq!(out.y, 0.0);
+        assert_eq!(out.z, 0.0);
     }
 }

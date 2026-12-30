@@ -12,7 +12,12 @@ use {defmt_rtt as _, panic_probe as _};
 
 use flight_core::{
     arming::{ArmGate, ArmInput, MIN_THROTTLE},
-    flight::{fusion::RAD_TO_DEG, pid::Pid, sensors::AttitudeEstimator},
+    flight::{
+        filters::{GYRO_LPF_HZ, Lpf3},
+        fusion::RAD_TO_DEG,
+        pid::Pid,
+        sensors::AttitudeEstimator,
+    },
 };
 
 mod vals {
@@ -114,6 +119,7 @@ where
 {
     let mut log_count: u32 = 0;
     let mut estimator = AttitudeEstimator::default();
+    let mut rate_filter = Lpf3::new(GYRO_LPF_HZ);
     let mut last = Instant::now();
     let mut dt_stats = util::DtStats::new();
     // log vibration and how often we ignore accel for tilt
@@ -156,6 +162,8 @@ where
         dt_stats.record(dt);
 
         let estimate = estimator.update(dt, accel, gyro);
+        // keep the rate filter warm while disarmed without delaying fusion
+        let gyro = rate_filter.update(gyro, dt);
         accel_stats.record(estimate.accel_norm);
         if !estimate.used_accel {
             accel_rejects += 1;
