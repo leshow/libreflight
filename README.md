@@ -82,4 +82,9 @@ The `firmware` profile inherits release settings and enables size optimization,
 LTO and debug symbols for probe logging. The desktop release profile keeps
 Cargo's defaults.
 
+## TODO
+
+- [ ] Add accelerometer calibration to Setup and persist offsets alongside the motor layout.
+- [ ] Add Blackbox logging for gyro samples, rate setpoints, PID terms, motor commands and loop timing.
+
 Split out of [embassy_drone](https://github.com/leshow/embassy_drone) with history.
