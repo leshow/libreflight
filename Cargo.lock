@@ -828,6 +828,7 @@ name = "configurator"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "flight-core",
  "nalgebra",
  "protocol",
  "serialport",
@@ -1945,6 +1946,7 @@ dependencies = [
  "icm20948-rs",
  "libm",
  "nalgebra",
+ "postcard",
  "protocol",
  "uf-ahrs",
 ]

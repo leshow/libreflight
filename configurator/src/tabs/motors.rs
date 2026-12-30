@@ -23,7 +23,10 @@ enum Activity {
         last_sent: Instant,
     },
     Coasting(Instant),
-    Editing(Edit),
+    Editing {
+        id: u32,
+        edit: Edit,
+    },
 }
 
 // last thing that happened, shown under the controls
@@ -69,7 +72,7 @@ pub struct Motors {
     saved: Option<Layout>,
     selected: Pad,
     props_removed: bool,
-    seq: u32,
+    press: u32,
     activity: Activity,
     status: Status,
 }
@@ -82,17 +85,17 @@ impl Motors {
             saved: can_save.then_some(layout),
             selected,
             props_removed: false,
-            seq: 0,
+            press: 0,
             activity: Activity::Idle,
             status: Status::Empty,
         }
     }
 
     pub fn edited(&mut self, id: u32, outcome: Outcome) {
-        let Activity::Editing(edit) = self.activity else {
+        let Activity::Editing { id: expected, edit } = self.activity else {
             return;
         };
-        if id != self.seq {
+        if id != expected {
             return;
         }
         self.activity = Activity::Idle;
@@ -130,10 +133,11 @@ impl Motors {
         if !matches!(self.activity, Activity::Idle) {
             return;
         }
-        self.seq = self.seq.wrapping_add(1);
-        self.activity = Activity::Editing(edit);
+        self.activity = Activity::Editing {
+            id: link.submit(edit),
+            edit,
+        };
         self.status = Status::Sending;
-        link.edit(self.seq, edit);
     }
 
     fn hold(&mut self, spin: &egui::Response, link: &Link) {
@@ -155,7 +159,7 @@ impl Motors {
             Activity::Idle | Activity::Coasting(_)
                 if held && spin.ctx.input(|i| i.pointer.primary_pressed()) =>
             {
-                self.seq = self.seq.wrapping_add(1);
+                self.press = self.press.wrapping_add(1);
                 let now = Instant::now();
                 self.activity = Activity::Spinning {
                     started: now,
@@ -167,7 +171,7 @@ impl Motors {
         }
         link.spin(Spin::Hold {
             pad: self.selected,
-            press: self.seq,
+            press: self.press,
         });
         spin.ctx.request_repaint_after(RENEW);
     }
@@ -205,7 +209,7 @@ impl Motors {
         let width = (ui.available_width() - 232.).clamp(180., 520.);
         let busy = matches!(
             self.activity,
-            Activity::Spinning { .. } | Activity::Editing(_)
+            Activity::Spinning { .. } | Activity::Editing { .. }
         );
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -227,7 +231,7 @@ impl Motors {
                     ui.checkbox(&mut self.props_removed, text().props_removed);
                     let ready = self.props_removed
                         && !escape
-                        && !matches!(self.activity, Activity::Editing(_));
+                        && !matches!(self.activity, Activity::Editing { .. });
                     let spin = ui.add_enabled(
                         ready,
                         Button::new(theme::bold(text().hold_to_spin))
@@ -449,10 +453,12 @@ mod tests {
     #[test]
     fn ignore_stale_and_duplicate_edits() {
         let mut motors = Motors::new(Layout::MINI, true);
-        motors.seq = 2;
-        motors.activity = Activity::Editing(Edit::SaveLayout(Layout::LIBRE));
+        motors.activity = Activity::Editing {
+            id: 2,
+            edit: Edit::SaveLayout(Layout::LIBRE),
+        };
         motors.edited(1, Outcome::LayoutSaved);
-        assert!(matches!(motors.activity, Activity::Editing(_)));
+        assert!(matches!(motors.activity, Activity::Editing { .. }));
         assert_eq!(motors.saved, Some(Layout::MINI));
         motors.edited(2, Outcome::Rejected);
         motors.edited(2, Outcome::LayoutSaved);

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 eframe = "0.38"
+flight-core.workspace = true
 nalgebra.workspace = true
 protocol.workspace = true
 serialport = "4.10"

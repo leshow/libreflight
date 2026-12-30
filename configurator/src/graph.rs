@@ -1,6 +1,6 @@
 //! bounded desktop history, with gaps for missed samples
 
-use crate::text::text;
+use crate::text;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui};
 use std::{
     collections::VecDeque,
@@ -44,9 +44,8 @@ impl<const N: usize> Graph<N> {
         }
     }
 
-    fn vertical_limit(&self, now: Instant, minimum: f32) -> f32 {
+    fn vertical_limit(&self, now: Instant, window: Duration, minimum: f32) -> f32 {
         let mut limit = minimum.max(f32::EPSILON);
-        let window = Duration::from_secs(u64::from(self.seconds));
         // work backwards until we hit the left edge
         for (at, values) in self.samples.iter().rev() {
             if now.saturating_duration_since(*at) > window {
@@ -63,6 +62,39 @@ impl<const N: usize> Graph<N> {
     }
 
     pub fn show(&mut self, ui: &mut Ui, now: Instant, axes: [(&str, Color32); N], min_range: f32) {
+        let window = Duration::from_secs(u64::from(self.seconds));
+        self.draw(ui, now, window, false, axes, min_range);
+    }
+
+    // replay a short trace from zero, keeping the same legend toggles
+    pub fn preview<I: Iterator<Item = [f32; N]>>(
+        &mut self,
+        ui: &mut Ui,
+        samples: I,
+        step: Duration,
+        axes: [(&str, Color32); N],
+    ) {
+        self.samples.clear();
+        let start = Instant::now();
+        let mut at = start;
+        for values in samples {
+            self.push(at, values);
+            at += step;
+        }
+        if let Some(&(end, _)) = self.samples.back().filter(|(end, _)| *end > start) {
+            self.draw(ui, end, end - start, true, axes, 5.);
+        }
+    }
+
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        now: Instant,
+        window: Duration,
+        elapsed_ms: bool,
+        axes: [(&str, Color32); N],
+        min_range: f32,
+    ) {
         ui.horizontal_wrapped(|ui| {
             for ((name, color), on) in axes.iter().zip(&mut self.visible) {
                 ui.toggle_value(on, RichText::new(*name).color(*color));
@@ -78,8 +110,9 @@ impl<const N: usize> Graph<N> {
         let font = FontId::proportional(11.);
         let dim = ui.visuals().weak_text_color();
         let grid = ui.visuals().widgets.noninteractive.bg_stroke;
-        let window = self.seconds as f32;
-        let limit = self.vertical_limit(now, min_range);
+        let limit = self.vertical_limit(now, window, min_range);
+        let window = window.as_secs_f32();
+        let time_ms = |age: f32| format!("{:.0} ms", (window - age) * 1000.);
         // newest on the right, positive values above the middle
         let x = |age: f32| egui::remap(age, 0.0..=window, area.right()..=area.left());
         let y = |value: f32| egui::remap(value, -limit..=limit, area.bottom()..=area.top());
@@ -99,7 +132,9 @@ impl<const N: usize> Graph<N> {
             painter.text(
                 egui::pos2(x(age), area.bottom() + 4.),
                 Align2::CENTER_TOP,
-                if i == 0 {
+                if elapsed_ms {
+                    time_ms(age)
+                } else if i == 0 {
                     "0 s".into()
                 } else {
                     format!("-{age:.1}")
@@ -148,7 +183,11 @@ impl<const N: usize> Graph<N> {
         {
             painter.vline(x(age), area.y_range(), Stroke::new(1., dim));
             response.on_hover_ui_at_pointer(|ui| {
-                ui.label(text().ago.replace("{age}", &format!("{age:.2}")));
+                ui.label(if elapsed_ms {
+                    time_ms(age)
+                } else {
+                    text::text().ago.replace("{age}", &format!("{age:.2}"))
+                });
                 for (((name, color), v), on) in axes.into_iter().zip(values).zip(self.visible) {
                     if on {
                         ui.colored_label(color, format!("{name} {v:.3}"));
@@ -171,11 +210,11 @@ mod tests {
         graph.push(start, [999., 0.]);
         graph.push(now, [-11., 100.]);
         graph.visible = [true, false];
-        assert_eq!(graph.vertical_limit(now, 5.), 20.);
+        assert_eq!(graph.vertical_limit(now, Duration::from_secs(5), 5.), 20.);
         graph.visible = [true, true];
-        assert_eq!(graph.vertical_limit(now, 5.), 160.);
+        assert_eq!(graph.vertical_limit(now, Duration::from_secs(5), 5.), 160.);
         graph.visible = [false, false];
-        assert_eq!(graph.vertical_limit(now, 5.), 5.);
+        assert_eq!(graph.vertical_limit(now, Duration::from_secs(5), 5.), 5.);
     }
 
     #[test]

@@ -15,8 +15,9 @@ use crate::{
     usb,
 };
 use flight_core::setup::Control;
-use protocol::{Edit, Layout, Outcome};
+use protocol::{Edit, Layout, Outcome, Tuning};
 
+pub(crate) static TUNING: Watch<CriticalSectionRawMutex, Tuning, 0> = Watch::new();
 pub(crate) static LAYOUT: Watch<CriticalSectionRawMutex, (Layout, bool), 0> = Watch::new();
 
 /// the app asks every 100ms, so this long without a word means it's gone
@@ -52,6 +53,7 @@ pub(crate) async fn run(
     let mut motor_test = Control::default();
     usb::SPIN.reset();
     LAYOUT.sender().send((motors.layout(), flash.can_save()));
+    TUNING.sender().send(flash.tuning());
     MODE.sender().send(Mode::Config);
 
     while wanted(&mut rx) {
@@ -86,7 +88,15 @@ pub(crate) async fn run(
                             Outcome::StorageError
                         }
                     }
-                    Edit::SaveLayout(_) => Outcome::Rejected,
+                    Edit::SaveTuning(tuning) if tuning.valid() => {
+                        if flash.save_tuning(tuning) {
+                            TUNING.sender().send(tuning);
+                            Outcome::TuningSaved
+                        } else {
+                            Outcome::StorageError
+                        }
+                    }
+                    Edit::SaveLayout(_) | Edit::SaveTuning(_) => Outcome::Rejected,
                 }
             };
             usb::RESULT.signal(result);

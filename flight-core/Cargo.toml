@@ -7,6 +7,7 @@ edition.workspace = true
 libm.workspace = true
 nalgebra.workspace = true
 protocol.workspace = true
+postcard.workspace = true
 uf-ahrs = "0.3.1"
 
 [dev-dependencies]

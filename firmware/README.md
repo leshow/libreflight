@@ -118,18 +118,59 @@ Use matching builds. Older protocol v1 builds may offer fewer tabs.
 5. **Save layout and yaw** writes the board's settings. Disconnect to reboot
    and check the layout and motor order again with props removed.
 
-### Layout storage
+## PID tuning
+
+Remove the propellers, connect over USB and open **PID tuning**. The tab
+appears enabled when the board reports its settings. Older firmware omits
+this message. An IMU and receiver are optional for editing.
+
+Drag a value or click it to type. The rate controller takes rad/s and
+outputs normalized mixer corrections. The I limit caps the contribution
+from the integral on each axis.
+
+| Axis | Kp | Ki | Kd | I limit |
+| --- | ---: | ---: | ---: | ---: |
+| Roll | 0.080 | 1.120 | 0.001000 | 0.300 |
+| Pitch | 0.080 | 1.180 | 0.001000 | 0.300 |
+| Yaw | 0.100 | 0.060 | 0 | 0.018 |
+
+Level gain defaults to 3.00 and max tilt to 25 degrees. From level,
+full roll or pitch stick requests 75 deg/s with these defaults. Yaw
+stick controls rate directly. The configurator and firmware accept Kp
+0.001-0.300, Ki 0-5, Kd 0-0.010, I limit 0-0.500, level gain 0.10-10
+and tilt 1-60 degrees. These are input limits. Even accepted values can
+make the quad unstable.
+
+Select an axis to compare P, I and D on a fixed 500 ms synthetic gyro
+trace. The desktop runs the controller math at 1 kHz. The plot cannot
+predict stability, motor heating or actual flight performance.
+
+**Defaults** loads the values above into the editor. **Revert** restores
+the board values. **Save to board** writes only when the board is in
+config mode and motor testing has stopped. Wait for confirmation, then
+disconnect to reboot. Reconnect to verify the gains and motor mapping
+before flight. Unsaved edits disappear on disconnect.
+
+## Board settings storage
 
 Two 4 KiB sectors at offsets 0x1FE000 and 0x1FF000 alternate on explicit
-saves. Records include the board type, generation and CRC. The latest valid
-record wins, with the original pin order as the fallback. A full erase clears
-the settings. Keep these sectors free of other data.
+saves. Each 64-byte v2 record contains the board type, generation, motor
+layout and PID settings. Saving either group preserves the other. The
+firmware reads the record back and verifies its CRC-16/CCITT-FALSE and
+contents before confirming a save. USB frames still fit in 64 bytes.
+
+Boot selects the newest valid record for the board. A failed CRC or an
+invalid layout or gain invalidates the entire record. If neither copy is
+valid, the board uses its original motor order and default gains. Existing
+v1 layout records load with default gains and upgrade on the next changed
+save. Older firmware cannot read v2 records. Verify the motor layout again
+after any downgrade or full erase. Keep both sectors free of other data.
 
 The RP2354A build enables this storage by default. On a Mini, verify the
 installed flash is at least 2 MiB and those sectors are free before enabling
 it with `just flash-usb mini_zero --features mini_flash_2m` or, from
 `firmware/`, `cargo flash-usb --bin mini_zero --features mini_flash_2m`. Without
-that feature, layout edits stay in the app. Individual spin tests and Bluejay
+that feature, layout and PID edits stay in the app. Individual spin tests and Bluejay
 direction saves work with either build.
 
 ## Arming

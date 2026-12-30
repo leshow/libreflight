@@ -1,6 +1,7 @@
 //! connection to a flight controller, runs on its own thread so the window never freezes
 
 use std::{
+    cell::Cell,
     io::{self, BufRead, BufReader, ErrorKind, Write},
     sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError},
     time::{Duration, Instant},
@@ -33,7 +34,11 @@ pub struct Board {
 pub enum Event {
     /// the board is in config mode
     Connected(Board),
-    Motors(MotorReply),
+    Settings(SettingsReply),
+    Tuning {
+        tuning: protocol::Tuning,
+        can_save: bool,
+    },
     Available(Topic),
     Sample(Instant, Telemetry),
     /// link is gone, with the reason. nothing comes after this
@@ -79,7 +84,7 @@ impl CloseReason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MotorReply {
+pub enum SettingsReply {
     Layout { layout: Layout, can_save: bool },
     Edited { id: u32, outcome: Outcome },
 }
@@ -93,6 +98,7 @@ type Request = (Instant, Command);
 
 /// An open link, dropping it disconnects
 pub struct Link {
+    edit_id: Cell<u32>,
     events: Receiver<Event>,
     requests: Sender<Request>,
     reads: SyncSender<(Instant, Topic)>,
@@ -116,6 +122,7 @@ pub fn run<F: Fn() + Send + 'static>(path: String, wake: F) -> Link {
         }
     });
     Link {
+        edit_id: Cell::new(0),
         events,
         requests,
         reads,
@@ -132,10 +139,14 @@ impl Link {
         let _ = self.requests.send((Instant::now(), Command::Spin(spin)));
     }
 
-    pub fn edit(&self, id: u32, edit: Edit) {
+    // all tabs share one sequence because the board caches the last reply
+    pub fn submit(&self, edit: Edit) -> u32 {
+        let id = self.edit_id.get().wrapping_add(1);
+        self.edit_id.set(id);
         let _ = self
             .requests
             .send((Instant::now(), Command::Edit { id, edit }));
+        id
     }
 
     /// The next event, none if nothing happened since the last call
@@ -261,7 +272,15 @@ impl Connection {
             }
             (Phase::Setup, ToHost::Layout { layout, can_save }) if layout.valid() => {
                 self.phase = Phase::Ready;
-                return Ok(Some(Event::Motors(MotorReply::Layout { layout, can_save })));
+                return Ok(Some(Event::Settings(SettingsReply::Layout {
+                    layout,
+                    can_save,
+                })));
+            }
+            (Phase::Ready | Phase::Editing { .. }, ToHost::Tuning { tuning, can_save })
+                if tuning.valid() =>
+            {
+                return Ok(Some(Event::Tuning { tuning, can_save }));
             }
             (Phase::Ready, ToHost::Available(topic)) => return Ok(Some(Event::Available(topic))),
             (Phase::Ready, ToHost::Telemetry(sample)) => {
@@ -271,7 +290,7 @@ impl Connection {
                 if id == *expected =>
             {
                 self.phase = Phase::Ready;
-                return Ok(Some(Event::Motors(MotorReply::Edited { id, outcome })));
+                return Ok(Some(Event::Settings(SettingsReply::Edited { id, outcome })));
             }
             _ => {}
         }
@@ -301,7 +320,7 @@ impl Connection {
 }
 
 fn reject(id: u32) -> Event {
-    Event::Motors(MotorReply::Edited {
+    Event::Settings(SettingsReply::Edited {
         id,
         outcome: Outcome::Rejected,
     })
@@ -521,6 +540,7 @@ mod tests {
         let (_, events) = mpsc::channel();
         let (reads, polls) = mpsc::sync_channel(1);
         let link = Link {
+            edit_id: Cell::new(0),
             events,
             requests,
             reads,
@@ -530,7 +550,7 @@ mod tests {
             firmware: "test".into(),
         };
         let mut tabs = Tabs::default();
-        tabs.reply(MotorReply::Layout {
+        tabs.reply(SettingsReply::Layout {
             layout: Layout::MINI,
             can_save: false,
         });
@@ -554,6 +574,10 @@ mod tests {
         };
         show(&mut tabs);
         tabs.select(Tab::Motors, &link);
+        show(&mut tabs);
+        assert!(polls.try_recv().is_err());
+        tabs.tuning(protocol::Tuning::default(), false);
+        tabs.select(Tab::Pid, &link);
         show(&mut tabs);
         assert!(polls.try_recv().is_err());
         tabs.select(Tab::Receiver, &link);
@@ -667,7 +691,7 @@ mod tests {
         }
 
         #[test]
-        fn motor_control_over_serial() {
+        fn motor_and_pid_edits_share_one_sequence_over_serial() {
             let (mut board, _app, link) = fake_board();
             connect(&mut board, &link);
             wait_for(&mut board, ToFc::GetLayout);
@@ -680,7 +704,7 @@ mod tests {
             );
             assert_eq!(
                 super::next(&link),
-                Event::Motors(MotorReply::Layout {
+                Event::Settings(SettingsReply::Layout {
                     layout: Layout::MINI,
                     can_save: false
                 })
@@ -695,7 +719,7 @@ mod tests {
                 pad,
                 direction: protocol::Direction::Reversed,
             };
-            link.edit(1, edit);
+            assert_eq!(link.submit(edit), 1);
             wait_for(&mut board, ToFc::Edit { id: 1, edit });
             answer(
                 &mut board,
@@ -706,9 +730,50 @@ mod tests {
             );
             assert_eq!(
                 super::next(&link),
-                Event::Motors(MotorReply::Edited {
+                Event::Settings(SettingsReply::Edited {
                     id: 1,
                     outcome: Outcome::SentToEsc
+                })
+            );
+            // a new tab must never reuse the previous motor command id
+            let mut tuning = protocol::Tuning::default();
+            answer(
+                &mut board,
+                ToHost::Tuning {
+                    tuning,
+                    can_save: true,
+                },
+            );
+            assert_eq!(
+                super::next(&link),
+                Event::Tuning {
+                    tuning,
+                    can_save: true
+                }
+            );
+            tuning.pitch.ki_milli = 1200;
+            let edit = Edit::SaveTuning(tuning);
+            assert_eq!(link.submit(edit), 2);
+            wait_for(&mut board, ToFc::Edit { id: 2, edit });
+            answer(
+                &mut board,
+                ToHost::Edited {
+                    id: 1,
+                    outcome: Outcome::SentToEsc,
+                },
+            );
+            answer(
+                &mut board,
+                ToHost::Edited {
+                    id: 2,
+                    outcome: Outcome::TuningSaved,
+                },
+            );
+            assert_eq!(
+                super::next(&link),
+                Event::Settings(SettingsReply::Edited {
+                    id: 2,
+                    outcome: Outcome::TuningSaved
                 })
             );
             drop(link);
@@ -729,7 +794,7 @@ mod tests {
                 },
             );
             answer(&mut board, ToHost::Available(Topic::Receiver));
-            assert!(matches!(super::next(&link), Event::Motors(_)));
+            assert!(matches!(super::next(&link), Event::Settings(_)));
             assert_eq!(super::next(&link), Event::Available(Topic::Receiver));
             link.read(Topic::Receiver);
             wait_for(&mut board, ToFc::Read(Topic::Receiver));

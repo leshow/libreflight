@@ -75,7 +75,10 @@ impl State {
                     state => state,
                 };
             }
-            (Self::Connected(s), Event::Motors(reply)) => s.tabs.reply(reply),
+            (Self::Connected(s), Event::Settings(reply)) => s.tabs.reply(reply),
+            (Self::Connected(s), Event::Tuning { tuning, can_save }) => {
+                s.tabs.tuning(tuning, can_save)
+            }
             (Self::Connected(s), Event::Available(topic)) => s.tabs.available(topic),
             (Self::Connected(s), Event::Sample(at, data)) => s.tabs.sample(at, data),
             _ => {}
@@ -290,7 +293,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::MotorReply;
+    use crate::link::SettingsReply;
 
     #[test]
     fn sidebar_switches_themes_and_can_follow_the_system_again() {
@@ -362,7 +365,7 @@ mod tests {
             name: "mini_zero".into(),
             firmware: "test".into(),
         });
-        let layout = Event::Motors(MotorReply::Layout {
+        let layout = Event::Settings(SettingsReply::Layout {
             layout: protocol::Layout::MINI,
             can_save: false,
         });

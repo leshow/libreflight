@@ -39,7 +39,7 @@ ui_text! {
     no_answer:            ("no answer, is this a libreflight board?"),
     board_busy:           ("board is busy, disarm it and try again"),
     board_stopped:        ("board stopped answering"),
-    edit_timed_out:       ("motor edit timed out, verify before retrying"),
+    edit_timed_out:       ("settings edit timed out, verify before retrying"),
     wrong_version:        ("board speaks protocol version {board}, this app needs {app}. update the older one"),
 
     // tab names, also used as headings
@@ -113,6 +113,33 @@ ui_text! {
     roll_pitch:           ("Roll / Pitch"),
     arm_switch_on:        ("Arm switch on"),
     arm_switch_off:       ("Arm switch off"),
+
+    // pid tuning
+    pid_tuning:           ("PID tuning"),
+    needs_pid:            ("Requires firmware with PID settings"),
+    pid_units:            ("Rate loop / rad/s"),
+    axis:                 ("Axis"),
+    kp:                   ("Kp"),
+    ki:                   ("Ki"),
+    kd:                   ("Kd"),
+    i_limit:              ("I limit"),
+    level_gain:           ("Level gain"),
+    max_tilt:             ("Max tilt (deg)"),
+    pid_simulated:        ("PID output / simulated (% of mixer range)"),
+    pid_trace:            ("Fixed gyro trace / 500 ms"),
+    pid_step:             ("Target pulse {rate} deg/s"),
+    pid_p:                ("P / error"),
+    pid_i:                ("I / accumulated"),
+    pid_d:                ("D / damping"),
+    save_pid:             ("Save to board"),
+    revert:               ("Revert"),
+    defaults:             ("Defaults"),
+    pid_clean:            ("No pending changes"),
+    pid_read_only:        ("Preview only. Settings storage disabled."),
+    pid_unsaved:          ("Unsaved changes"),
+    pid_saved:            ("PID settings saved. Reboot to apply."),
+    pid_write_failed:     ("Save failed. Check settings after reboot."),
+    pid_rejected:         ("Save rejected. Stop motor tests and retry."),
 
     // motors
     stop_all:             ("Stop all"),

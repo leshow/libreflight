@@ -17,7 +17,7 @@ use protocol::{
 use static_cell::StaticCell;
 
 use crate::{
-    config::{LAYOUT, MODE, Mode, WANTED},
+    config::{LAYOUT, MODE, Mode, TUNING, WANTED},
     radio::{CONTROLS, ThreeToggle},
 };
 
@@ -164,6 +164,10 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                     {
                         enabled = true;
                         send(serial, &ToHost::Layout { layout, can_save }).await?;
+                        // older boards omit this frame, keeping the tab disabled
+                        if let Some(tuning) = TUNING.try_get() {
+                            send(serial, &ToHost::Tuning { tuning, can_save }).await?;
+                        }
                         send(serial, &ToHost::Available(Topic::Receiver)).await?;
                         send(serial, &ToHost::Available(Topic::Imu)).await?;
                     } else {
@@ -183,8 +187,14 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                 Ok(ToFc::Edit { id, edit }) => {
                     let outcome = if !enabled || MODE.try_get() != Some(Mode::Config) {
                         Outcome::Rejected
-                    } else if let Some((_, result)) = last_edit.filter(|(prev, _)| *prev == id) {
-                        result
+                    } else if let Some((_, previous, result)) =
+                        last_edit.filter(|(prev, _, _)| *prev == id)
+                    {
+                        if previous == edit {
+                            result
+                        } else {
+                            Outcome::Rejected
+                        }
                     } else {
                         RESULT.reset();
                         EDIT.signal((edit, Instant::now()));
@@ -195,7 +205,7 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                             stop();
                             return Err(EndpointError::Disabled);
                         };
-                        last_edit = Some((id, result));
+                        last_edit = Some((id, edit, result));
                         result
                     };
                     send(serial, &ToHost::Edited { id, outcome }).await?;

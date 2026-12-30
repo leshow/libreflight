@@ -29,7 +29,9 @@ rustup target add thumbv8m.main-none-eabihf
 ```
 
 See the [firmware guide](firmware/README.md) for wiring, motor setup,
-board selection and flashing.
+board selection and flashing. The [PID tuning tab](firmware/README.md#pid-tuning)
+lets you edit rate gains and leveling, compare simulated responses and save
+settings to the board. Disconnect to reboot and apply changes.
 
 ## Commands
 

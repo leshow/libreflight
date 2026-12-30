@@ -136,7 +136,8 @@ where
                     state = imu::State::Missing;
                     continue;
                 }
-                (sensor, int1) = flight::run(sensor, &mut motors, int1, rx, &mut wanted).await;
+                (sensor, int1) =
+                    flight::run(sensor, &mut motors, int1, rx, &mut wanted, flash.tuning()).await;
                 state = imu::State::Ready(sensor);
                 break;
             }

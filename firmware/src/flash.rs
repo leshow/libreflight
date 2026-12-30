@@ -1,4 +1,4 @@
-//! save the motor layout without erasing the last good copy
+//! save board settings without erasing the last good copy
 
 use embassy_rp::{
     Peri,
@@ -7,7 +7,7 @@ use embassy_rp::{
 };
 
 use flight_core::flash::{RECORD_SIZE, Record, Target};
-use protocol::Layout;
+use protocol::{Layout, Tuning};
 
 const SIZE: usize = 2 * 1024 * 1024;
 const FIRST: u32 = (SIZE - 2 * ERASE_SIZE) as u32;
@@ -33,10 +33,7 @@ impl Flash {
         let mut store = Self {
             driver: Driver::new_blocking(flash),
             target,
-            current: Record {
-                generation: 0,
-                layout: target.lanes(),
-            },
+            current: Record::defaults(target),
             next: FIRST,
         };
         if store.can_save() {
@@ -60,6 +57,10 @@ impl Flash {
         self.current.layout
     }
 
+    pub(crate) fn tuning(&self) -> Tuning {
+        self.current.tuning
+    }
+
     pub(crate) fn can_save(&self) -> bool {
         match self.target {
             Target::MiniZero => cfg!(feature = "mini_flash_2m"),
@@ -74,25 +75,40 @@ impl Flash {
     }
 
     pub(crate) fn save(&mut self, layout: Layout) -> bool {
-        if !self.can_save() || !layout.valid() {
+        self.write(Record {
+            layout,
+            ..self.current
+        })
+    }
+
+    pub(crate) fn save_tuning(&mut self, tuning: Tuning) -> bool {
+        self.write(Record {
+            tuning,
+            ..self.current
+        })
+    }
+
+    fn write(&mut self, mut record: Record) -> bool {
+        if !self.can_save() {
             return false;
         }
-        if self.current.layout == layout {
+        if self.current == record {
             return true;
         }
         let Some(generation) = self.current.generation.checked_add(1) else {
             return false;
         };
-        let record = Record { generation, layout };
+        record.generation = generation;
+        // finish validation and encoding before erasing the older sector
+        let Some(bytes) = record.bytes(self.target) else {
+            return false;
+        };
         let offset = self.next;
         if self
             .driver
             .blocking_erase(offset, offset + ERASE_SIZE as u32)
             .is_err()
-            || self
-                .driver
-                .blocking_write(offset, &record.bytes(self.target))
-                .is_err()
+            || self.driver.blocking_write(offset, &bytes).is_err()
             || self.read(offset) != Some(record)
         {
             return false;

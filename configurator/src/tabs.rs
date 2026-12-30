@@ -2,13 +2,14 @@
 
 pub mod motors;
 mod orientation;
+mod pid;
 mod receiver;
 mod sensors;
 mod setup;
 
 use crate::{
-    link::{Board, Link, MotorReply},
-    text::text,
+    link::{Board, Link, SettingsReply},
+    text,
 };
 use eframe::egui::{self, Button, Ui};
 use motors::Motors;
@@ -22,6 +23,7 @@ pub enum Tab {
     Sensors,
     Receiver,
     Motors,
+    Pid,
 }
 
 #[derive(Default)]
@@ -31,6 +33,7 @@ pub struct Tabs {
     orientation: orientation::Orientation,
     receiver: Option<Receiver>,
     motors: Option<Motors>,
+    pid: Option<pid::Editor>,
 }
 
 pub fn navigation(ui: &mut Ui, tabs: Option<&Tabs>) -> Option<Tab> {
@@ -38,28 +41,35 @@ pub fn navigation(ui: &mut Ui, tabs: Option<&Tabs>) -> Option<Tab> {
     let button = |tab, name: &'static str| {
         Button::selectable(tabs.is_some_and(|t| t.selected == tab), name).min_size(size)
     };
-    let setup = ui.add_enabled(tabs.is_some(), button(Tab::Setup, text().setup));
+    let setup = ui.add_enabled(tabs.is_some(), button(Tab::Setup, text::text().setup));
     let sensors = ui
         .add_enabled(
             tabs.is_some_and(|t| t.sensors.is_some()),
-            button(Tab::Sensors, text().sensors),
+            button(Tab::Sensors, text::text().sensors),
         )
-        .on_disabled_hover_text(text().needs_imu);
+        .on_disabled_hover_text(text::text().needs_imu);
     let receiver = ui
         .add_enabled(
             tabs.is_some_and(Tabs::has_receiver),
-            button(Tab::Receiver, text().receiver),
+            button(Tab::Receiver, text::text().receiver),
         )
-        .on_disabled_hover_text(text().needs_receiver);
+        .on_disabled_hover_text(text::text().needs_receiver);
     let motors = ui.add_enabled(
         tabs.is_some_and(Tabs::has_motors),
-        button(Tab::Motors, text().motors),
+        button(Tab::Motors, text::text().motors),
     );
+    let pid = ui
+        .add_enabled(
+            tabs.is_some_and(|t| t.pid.is_some()),
+            button(Tab::Pid, text::text().pid_tuning),
+        )
+        .on_disabled_hover_text(text::text().needs_pid);
     [
         (setup, Tab::Setup),
         (sensors, Tab::Sensors),
         (receiver, Tab::Receiver),
         (motors, Tab::Motors),
+        (pid, Tab::Pid),
     ]
     .into_iter()
     .find_map(|(response, tab)| response.clicked().then_some(tab))
@@ -115,14 +125,22 @@ impl Tabs {
         }
     }
 
-    pub fn reply(&mut self, reply: MotorReply) {
+    pub fn tuning(&mut self, tuning: protocol::Tuning, can_save: bool) {
+        self.pid
+            .get_or_insert_with(|| pid::Editor::new(tuning, can_save));
+    }
+
+    pub fn reply(&mut self, reply: SettingsReply) {
         match reply {
-            MotorReply::Layout { layout, can_save } => {
+            SettingsReply::Layout { layout, can_save } => {
                 self.motors = Some(Motors::new(layout, can_save))
             }
-            MotorReply::Edited { id, outcome } => {
+            SettingsReply::Edited { id, outcome } => {
                 if let Some(motors) = &mut self.motors {
                     motors.edited(id, outcome);
+                }
+                if let Some(pid) = &mut self.pid {
+                    pid.edited(id, outcome);
                 }
             }
         }
@@ -140,6 +158,11 @@ impl Tabs {
             Tab::Receiver => {
                 if let Some(receiver) = &mut self.receiver {
                     receiver.show(ui, link);
+                }
+            }
+            Tab::Pid => {
+                if let Some(pid) = &mut self.pid {
+                    pid.show(ui, link);
                 }
             }
             Tab::Motors => {

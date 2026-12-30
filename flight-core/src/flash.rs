@@ -1,8 +1,9 @@
-//! motor layout records shared by both boards
+//! board settings stored in alternating flash sectors
 
-use protocol::{Layout, Pad};
+use protocol::{Layout, Pad, Tuning};
 
-pub const RECORD_SIZE: usize = 16;
+pub const RECORD_SIZE: usize = 64;
+const VERSION: u8 = 2;
 
 // these ids are stored in flash
 #[derive(Clone, Copy)]
@@ -25,57 +26,91 @@ impl Target {
 pub struct Record {
     pub generation: u32,
     pub layout: Layout,
+    pub tuning: Tuning,
+}
+
+// crc-16/ccitt-false, same as the original layout record
+fn crc16(data: &[u8]) -> [u8; 2] {
+    let mut crc = 0xffffu16;
+    for &byte in data {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc.to_le_bytes()
 }
 
 impl Record {
-    pub fn bytes(self, board: Target) -> [u8; RECORD_SIZE] {
-        let [a, b, c, d] = self.layout.pads.map(Pad::number);
-        let [g, h, i, j] = self.generation.to_le_bytes();
-        let mut bytes = [
-            b'L',
-            b'F',
-            1,
-            board as u8,
-            g,
-            h,
-            i,
-            j,
-            a,
-            b,
-            c,
-            d,
-            u8::from(self.layout.props_out),
-            0,
-            0,
-            0,
-        ];
-        let [data @ .., lo, hi] = &mut bytes;
-        let mut crc = 0xffffu16;
-        for &byte in data.iter() {
-            crc ^= u16::from(byte) << 8;
-            for _ in 0..8 {
-                crc = if crc & 0x8000 != 0 {
-                    (crc << 1) ^ 0x1021
-                } else {
-                    crc << 1
-                };
-            }
+    pub fn defaults(board: Target) -> Self {
+        Self {
+            generation: 0,
+            layout: board.lanes(),
+            tuning: Tuning::default(),
         }
-        [*lo, *hi] = crc.to_le_bytes();
-        bytes
+    }
+
+    pub fn bytes(self, board: Target) -> Option<[u8; RECORD_SIZE]> {
+        if !self.layout.valid() || !self.tuning.valid() {
+            return None;
+        }
+        // protect the header and unused bytes too
+        let mut bytes = [0; RECORD_SIZE];
+        let [data @ .., lo, hi] = &mut bytes;
+        let [l, f, version, id, payload @ ..] = data;
+        [*l, *f, *version, *id] = [b'L', b'F', VERSION, board as u8];
+        postcard::to_slice(&(self.generation, self.layout, self.tuning), payload).ok()?;
+        [*lo, *hi] = crc16(data);
+        Some(bytes)
     }
 
     pub fn decode(bytes: [u8; RECORD_SIZE], board: Target) -> Option<Self> {
-        let [_, _, _, _, g, h, i, j, a, b, c, d, props, ..] = bytes;
-        let pad = |n| Pad::ALL.into_iter().find(|p| p.number() == n);
-        let record = Self {
-            generation: u32::from_le_bytes([g, h, i, j]),
-            layout: Layout {
-                pads: [pad(a)?, pad(b)?, pad(c)?, pad(d)?],
-                props_out: props == 1,
-            },
+        let [data @ .., lo, hi] = &bytes;
+        let [b'L', b'F', version, id, payload @ ..] = data else {
+            return None;
         };
-        (record.layout.valid() && record.bytes(board) == bytes).then_some(record)
+        if *id != board as u8 {
+            return None;
+        }
+        if *version == 1 {
+            return Self::legacy(&bytes);
+        }
+        if *version != VERSION || crc16(data) != [*lo, *hi] {
+            return None;
+        }
+        let (generation, layout, tuning) = postcard::from_bytes(payload).ok()?;
+        let record = Self {
+            generation,
+            layout,
+            tuning,
+        };
+        (record.layout.valid() && record.tuning.valid()).then_some(record)
+    }
+
+    // v1 used just the first 16 bytes and stored pad numbers starting at one
+    fn legacy(bytes: &[u8; RECORD_SIZE]) -> Option<Self> {
+        let (data, rest) = bytes.split_first_chunk::<14>()?;
+        let [lo, hi, ..] = rest else { return None };
+        if crc16(data) != [*lo, *hi] {
+            return None;
+        }
+        let [_, _, _, _, g, h, i, j, a, b, c, d, props @ 0..=1, 0] = *data else {
+            return None;
+        };
+        let pad = |n| Pad::ALL.into_iter().find(|p| p.number() == n);
+        let layout = Layout {
+            pads: [pad(a)?, pad(b)?, pad(c)?, pad(d)?],
+            props_out: props == 1,
+        };
+        layout.valid().then_some(Self {
+            generation: u32::from_le_bytes([g, h, i, j]),
+            layout,
+            tuning: Tuning::default(),
+        })
     }
 }
 
@@ -83,37 +118,88 @@ impl Record {
 mod tests {
     use super::*;
 
+    const BOARD: Target = Target::LibreFc;
+
     #[test]
-    fn reads_the_original_libre_fc_layout() {
-        // v1, libre fc, generation 64, pads 2 1 4 3, props in, crc
-        let bytes = [b'L', b'F', 1, 2, 64, 0, 0, 0, 2, 1, 4, 3, 0, 0, 0xcc, 0x22];
-        let record = Record {
-            generation: 64,
-            layout: Layout::LIBRE,
+    fn migrates_original_layout_only_after_validating_its_crc() {
+        let mut bytes = [0xff; RECORD_SIZE];
+        bytes[..16].copy_from_slice(&[b'L', b'F', 1, 2, 64, 0, 0, 0, 2, 1, 4, 3, 0, 0, 0xcc, 0x22]);
+        let r = Record::decode(bytes, BOARD).unwrap();
+        assert_eq!(
+            r,
+            Record {
+                generation: 64,
+                ..Record::defaults(BOARD)
+            }
+        );
+        assert_eq!(Record::decode(r.bytes(BOARD).unwrap(), BOARD), Some(r));
+        for i in 0..16 {
+            let mut corrupt = bytes;
+            corrupt[i] ^= 1;
+            assert_eq!(Record::decode(corrupt, BOARD), None);
+        }
+    }
+
+    #[test]
+    fn custom_motor_order_survives_upgrade_and_pid_edits() {
+        let mut bytes = [0xff; RECORD_SIZE];
+        bytes[..14].copy_from_slice(&[b'L', b'F', 1, 2, 7, 0, 0, 0, 4, 1, 2, 3, 1, 0]);
+        let checksum = super::crc16(&bytes[..14]);
+        bytes[14..16].copy_from_slice(&checksum);
+        let mut record = Record::decode(bytes, BOARD).unwrap();
+        let layout = Layout {
+            pads: [Pad::Four, Pad::One, Pad::Two, Pad::Three],
+            props_out: true,
         };
-        assert_eq!(Record::decode(bytes, Target::LibreFc), Some(record));
-        assert_eq!(record.bytes(Target::LibreFc), bytes);
+        assert_eq!(record.layout, layout);
+        assert_eq!(record.tuning, Tuning::default());
+        record.tuning.roll.kp_milli = 123;
+        record.generation += 1;
+        let saved = Record::decode(record.bytes(BOARD).unwrap(), BOARD).unwrap();
+        assert_eq!(saved.layout, layout);
+        assert_eq!(saved.tuning.roll.kp_milli, 123);
     }
 
     #[test]
     fn corrupt_or_foreign_records_are_ignored() {
-        let r = Record {
-            generation: 64,
-            layout: Layout::LIBRE,
-        };
-        assert_eq!(
-            Record::decode(r.bytes(Target::MiniZero), Target::MiniZero),
-            Some(r)
-        );
-        assert_eq!(
-            Record::decode(r.bytes(Target::MiniZero), Target::LibreFc),
-            None
-        );
-        assert_eq!(Record::decode([255; RECORD_SIZE], Target::MiniZero), None);
+        let mut r = Record::defaults(BOARD);
+        r.generation = u32::MAX;
+        r.layout.props_out = true;
+        r.tuning.pitch.ki_milli = 2345;
+        let bytes = r.bytes(BOARD).unwrap();
+        assert_eq!(Record::decode(bytes, BOARD), Some(r));
+        assert_eq!(Record::decode(bytes, Target::MiniZero), None);
+        assert_eq!(Record::decode([255; RECORD_SIZE], BOARD), None);
         for i in 0..RECORD_SIZE {
-            let mut bytes = r.bytes(Target::MiniZero);
-            bytes[i] ^= 1;
-            assert_eq!(Record::decode(bytes, Target::MiniZero), None);
+            for bit in 0..8 {
+                let mut corrupt = bytes;
+                corrupt[i] ^= 1 << bit;
+                assert_eq!(Record::decode(corrupt, BOARD), None);
+            }
+            let mut interrupted = bytes;
+            interrupted[i..].fill(0xff);
+            if interrupted != bytes {
+                assert_eq!(Record::decode(interrupted, BOARD), None);
+            }
+        }
+    }
+
+    #[test]
+    fn valid_crc_cannot_authorize_invalid_gains_or_layout() {
+        let mut r = Record::defaults(BOARD);
+        let mut bytes = r.bytes(BOARD).unwrap();
+        for invalid_layout in [false, true] {
+            r = Record::defaults(BOARD);
+            if invalid_layout {
+                r.layout.pads = [Pad::One; 4];
+            } else {
+                r.tuning.pitch.ki_milli = u16::MAX;
+            }
+            assert!(r.bytes(BOARD).is_none());
+            postcard::to_slice(&(r.generation, r.layout, r.tuning), &mut bytes[4..62]).unwrap();
+            let [data @ .., lo, hi] = &mut bytes;
+            [*lo, *hi] = super::crc16(data);
+            assert_eq!(Record::decode(bytes, BOARD), None);
         }
     }
 }

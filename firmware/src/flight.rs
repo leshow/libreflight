@@ -15,65 +15,12 @@ use flight_core::{
     flight::{
         filters::{GYRO_LPF_HZ, Lpf3},
         fusion::RAD_TO_DEG,
-        pid::{Integral, Pid},
+        pid::{Integral, Level, Pid},
         sensors::AttitudeEstimator,
     },
 };
 
-mod vals {
-    use flight_core::flight::fusion;
-
-    // scales max tilt between 0 to MAX_TILT_RAD
-    pub const MAX_TILT_RAD: f32 = 25.0 * fusion::DEG_TO_RAD;
-
-    // outer loop p gains
-    pub const ANGLE_P_ROLL_PITCH: f32 = 3.0;
-    // and angle_p_yaw means the controller will eventually torque
-    // quad to chase drift
-    pub const ANGLE_P_YAW: f32 = 0.0;
-
-    // initial rate gains for rad/s feedback and normalized mixer output
-    pub const RATE_KP_ROLL_PITCH: f32 = 0.08;
-    pub const RATE_KI_ROLL: f32 = 1.12;
-    pub const RATE_KI_PITCH: f32 = 1.18;
-    pub const RATE_KD_ROLL_PITCH: f32 = 0.001; // was 0.001
-
-    pub const RATE_KP_YAW: f32 = 0.1; // flix 0.3 was set to 0.2
-    pub const RATE_KI_YAW: f32 = 0.06; // was 0.05
-    pub const RATE_KD_YAW: f32 = 0.0; // was 0.001
-
-    // max correction per axis, preserve the old yaw limit of 0.06 * 0.3
-    pub const I_LIMIT_ROLL_PITCH: f32 = 0.3;
-    pub const I_LIMIT_YAW: f32 = 0.018;
-
-    // outer loop angle error deadband - a resting tilt under this is mounting tolerance subtracts the band rather than clamping to it, so there's
-    // no discontinuity in commanded rate right at the edge. roll/pitch only: yaw has its
-    // own heading-hold handling already
-    #[allow(dead_code)] // see the commented-out deadband in the angle loop
-    pub const ANGLE_DEADBAND_RAD: f32 = 0.5 * fusion::DEG_TO_RAD;
-}
-
 mod util {
-
-    #[allow(dead_code)] // still referenced by the commented-out angle deadband
-    pub(crate) fn deadband(x: f32, band: f32) -> f32 {
-        if x > band {
-            x - band
-        } else if x < -band {
-            x + band
-        } else {
-            0.0
-        }
-    }
-
-    /// normalises an angle to [-pi, pi] for the shortest-path
-    pub(crate) fn wrap_angle(a: f32) -> f32 {
-        use core::f32::consts::PI;
-        // fmodf gives the same sign as the dividend, so shift into [0, 2pi) before subtracting back
-        let r = libm::fmodf(a + PI, 2.0 * PI);
-        (if r < 0.0 { r + 2.0 * PI } else { r }) - PI
-    }
-
     /// running min/max/avg of loop dt between periodic log lines - lets the actual loop rate be
     /// checked without needing per-tick logging
     pub struct DtStats {
@@ -113,6 +60,7 @@ pub async fn run<'a, D>(
     mut int1: Input<'static>,
     mut rx: CtrlRx<'a>,
     wanted: &mut WantedRx<'a>,
+    tuning: protocol::Tuning,
 ) -> (imu::Calibrated<D>, Input<'static>)
 where
     D: embedded_hal_async::spi::SpiDevice,
@@ -127,28 +75,12 @@ where
     let mut accel_stats = util::DtStats::new();
     let mut accel_rejects: u32 = 0;
 
-    // inner rate PIDs
-    let mut roll_pid = Pid::new(
-        vals::RATE_KP_ROLL_PITCH,
-        vals::RATE_KI_ROLL,
-        vals::RATE_KD_ROLL_PITCH,
-        vals::I_LIMIT_ROLL_PITCH,
-    );
-    let mut pitch_pid = Pid::new(
-        vals::RATE_KP_ROLL_PITCH,
-        vals::RATE_KI_PITCH,
-        vals::RATE_KD_ROLL_PITCH,
-        vals::I_LIMIT_ROLL_PITCH,
-    );
-    let mut yaw_pid = Pid::new(
-        vals::RATE_KP_YAW,
-        vals::RATE_KI_YAW,
-        vals::RATE_KD_YAW,
-        vals::I_LIMIT_YAW,
-    );
+    // convert validated settings once before reading the first sample
+    let level = Level::from(tuning);
+    let mut roll_pid = Pid::from(tuning.roll);
+    let mut pitch_pid = Pid::from(tuning.pitch);
+    let mut yaw_pid = Pid::from(tuning.yaw);
 
-    let mut target_yaw: f32 = 0.0;
-    let mut yaw_init = false;
     let mut arm_gate = ArmGate::default();
     let mut last_refused = false;
 
@@ -214,7 +146,6 @@ where
             roll_pid.reset();
             pitch_pid.reset();
             yaw_pid.reset();
-            yaw_init = false;
         } else if was_armed && !armed {
             info!("DISARMED");
         }
@@ -235,45 +166,19 @@ where
             continue;
         }
 
-        if !yaw_init {
-            target_yaw = actual_yaw;
-            yaw_init = true;
-        }
-        // near the ground, keep target tracking actual so handling the drone doesn't build a
-        // large yaw error
-        if ctrl.throttle < 0.15 {
-            target_yaw = actual_yaw;
-        }
-        // heading hold: only update target when yaw stick is actually being pushed
-        if ctrl.yaw.abs() >= 0.1 {
-            target_yaw = actual_yaw;
-        }
-        // stick feedforward adds directly to yaw rate setpoint
-        let yaw_ff = if ctrl.yaw.abs() >= 0.1 {
-            -ctrl.yaw * core::f32::consts::PI // +/- pi rad/s
+        // roll and pitch level against gravity, yaw commands a rate directly
+        let roll_rate_sp = level.rate(ctrl.roll, actual_roll);
+        let pitch_rate_sp = level.rate(ctrl.pitch, actual_pitch);
+
+        // TODO: add optional magnetometer-assisted heading hold, keep yaw rate control as the default
+        // ignore stick noise near center and cap full stick at 180 deg/s
+        const YAW_DEADBAND: f32 = 0.1;
+        const MAX_YAW_RATE: f32 = core::f32::consts::PI;
+        let yaw_rate_sp = if ctrl.yaw.abs() >= YAW_DEADBAND {
+            -ctrl.yaw * MAX_YAW_RATE
         } else {
             0.0
         };
-
-        // outer angle-P loop: stick angle -> rate setpoint
-        let target_roll = ctrl.roll * vals::MAX_TILT_RAD;
-        let target_pitch = ctrl.pitch * vals::MAX_TILT_RAD;
-        // deadband off: it sits on the feedback path, so any tilt under the band never got
-        // corrected and the craft held a standing lean. 0.5 deg is ~4m of drift in 10s.
-        // betaflight has no angle-error deadband either, only rc stick ones
-        let roll_diff = util::wrap_angle(target_roll - actual_roll);
-        let pitch_diff = util::wrap_angle(target_pitch - actual_pitch);
-        // let roll_diff = util::deadband(
-        //     util::wrap_angle(target_roll - actual_roll),
-        //     vals::ANGLE_DEADBAND_RAD,
-        // );
-        // let pitch_diff = util::deadband(
-        //     util::wrap_angle(target_pitch - actual_pitch),
-        //     vals::ANGLE_DEADBAND_RAD,
-        // );
-        let roll_rate_sp = vals::ANGLE_P_ROLL_PITCH * roll_diff;
-        let pitch_rate_sp = vals::ANGLE_P_ROLL_PITCH * pitch_diff;
-        let yaw_rate_sp = vals::ANGLE_P_YAW * util::wrap_angle(target_yaw - actual_yaw) + yaw_ff;
 
         // keep p and d active on throttle cuts without winding up on the ground
         let integral = if ctrl.throttle < MIN_THROTTLE {

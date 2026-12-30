@@ -27,6 +27,81 @@ impl Pad {
     }
 }
 
+// fixed point keeps edits exact and excludes nan and infinity
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gains {
+    pub kp_milli: u16,
+    pub ki_milli: u16,
+    pub kd_micro: u16,
+    pub limit_milli: u16,
+}
+
+impl Gains {
+    pub const KP: core::ops::RangeInclusive<u16> = 1..=300;
+    pub const KI: core::ops::RangeInclusive<u16> = 0..=5000;
+    pub const KD: core::ops::RangeInclusive<u16> = 0..=10000;
+    pub const LIMIT: core::ops::RangeInclusive<u16> = 0..=500;
+
+    fn valid(self) -> bool {
+        Self::KP.contains(&self.kp_milli)
+            && Self::KI.contains(&self.ki_milli)
+            && Self::KD.contains(&self.kd_micro)
+            && Self::LIMIT.contains(&self.limit_milli)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tuning {
+    pub roll: Gains,
+    pub pitch: Gains,
+    pub yaw: Gains,
+    pub level_centi: u16,
+    pub tilt_deg: u8,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        let roll = Gains {
+            kp_milli: 80,
+            ki_milli: 1120,
+            kd_micro: 1000,
+            limit_milli: 300,
+        };
+        Self {
+            roll,
+            pitch: Gains {
+                ki_milli: 1180,
+                ..roll
+            },
+            yaw: Gains {
+                kp_milli: 100,
+                ki_milli: 60,
+                kd_micro: 0,
+                limit_milli: 18,
+            },
+            level_centi: 300,
+            tilt_deg: 25,
+        }
+    }
+}
+
+impl Tuning {
+    pub const LEVEL: core::ops::RangeInclusive<u16> = 10..=1000;
+    pub const TILT: core::ops::RangeInclusive<u8> = 1..=60;
+
+    pub fn valid(self) -> bool {
+        self.roll.valid()
+            && self.pitch.valid()
+            && self.yaw.valid()
+            && Self::LEVEL.contains(&self.level_centi)
+            && Self::TILT.contains(&self.tilt_deg)
+    }
+
+    pub fn level_gain(self) -> f32 {
+        f32::from(self.level_centi) / 100.0
+    }
+}
+
 /// physical pads in front left, front right, rear left, rear right order
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
@@ -87,6 +162,7 @@ pub enum Edit {
     SetDirection { pad: Pad, direction: Direction },
     SaveDirection(Pad),
     SaveLayout(Layout),
+    SaveTuning(Tuning),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +171,7 @@ pub enum Outcome {
     SentToEsc,
     LayoutSaved,
     StorageError,
+    TuningSaved,
 }
 
 /// a receiver frame this old no longer counts as control input
@@ -206,6 +283,10 @@ pub enum ToHost<'a> {
     },
     Available(Topic),
     Telemetry(Telemetry),
+    Tuning {
+        tuning: Tuning,
+        can_save: bool,
+    },
 }
 
 /// Encodes a message into `buf`, none if it doesn't fit
@@ -403,5 +484,61 @@ mod motor_tests {
             let mut input = super::encode(&msg, &mut buf).unwrap();
             assert_eq!(Decoder::default().decode(&mut input), Some(Ok(msg)));
         }
+    }
+
+    #[test]
+    fn tuning_bounds_cover_all_axes_and_level_settings() {
+        let mut t = Tuning::default();
+        assert!(t.valid());
+        t.roll.kp_milli = 0;
+        assert!(!t.valid());
+        t.roll = Tuning::default().roll;
+        t.pitch.ki_milli = 5001;
+        assert!(!t.valid());
+        t.pitch = Tuning::default().pitch;
+        t.yaw.kd_micro = 10001;
+        assert!(!t.valid());
+        t.yaw = Tuning::default().yaw;
+        t.yaw.limit_milli = 501;
+        assert!(!t.valid());
+        t.yaw = Tuning::default().yaw;
+        t.level_centi = 0;
+        assert!(!t.valid());
+        t.level_centi = 300;
+        t.tilt_deg = 61;
+        assert!(!t.valid());
+    }
+
+    #[test]
+    fn tuning_fits_even_the_longest_postcard_integers() {
+        let axis = Gains {
+            kp_milli: u16::MAX,
+            ki_milli: u16::MAX,
+            kd_micro: u16::MAX,
+            limit_milli: u16::MAX,
+        };
+        let tuning = Tuning {
+            roll: axis,
+            pitch: axis,
+            yaw: axis,
+            level_centi: u16::MAX,
+            tilt_deg: u8::MAX,
+        };
+        let edit = ToFc::Edit {
+            id: u32::MAX,
+            edit: Edit::SaveTuning(tuning),
+        };
+        let reply = ToHost::Tuning {
+            tuning,
+            can_save: true,
+        };
+        let mut buf = [0; MAX_FRAME];
+        let mut decoder = Decoder::default();
+        let mut frame = super::encode(&edit, &mut buf).unwrap();
+        assert_eq!(frame.len(), 49);
+        assert_eq!(decoder.decode::<ToFc>(&mut frame), Some(Ok(edit)));
+        let mut frame = super::encode(&reply, &mut buf).unwrap();
+        assert_eq!(frame.len(), 44);
+        assert_eq!(decoder.decode::<ToHost>(&mut frame), Some(Ok(reply)));
     }
 }

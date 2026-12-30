@@ -9,6 +9,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+postcard = { version = "1.2", default-features = false }
 flight-core = { path = "flight-core", default-features = false }
 protocol = { path = "protocol" }
 libm = "0.2.16"
