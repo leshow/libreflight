@@ -32,9 +32,10 @@ mod vals {
     // quad to chase drift
     pub const ANGLE_P_YAW: f32 = 0.0;
 
-    // inner loop gains, all untuned. tune P first, then D, then I.
+    // initial rate gains for rad/s feedback and normalized mixer output
     pub const RATE_KP_ROLL_PITCH: f32 = 0.08;
-    pub const RATE_KI_ROLL_PITCH: f32 = 0.0; // off until P and D are tuned
+    pub const RATE_KI_ROLL: f32 = 1.12;
+    pub const RATE_KI_PITCH: f32 = 1.18;
     pub const RATE_KD_ROLL_PITCH: f32 = 0.001; // was 0.001
 
     pub const RATE_KP_YAW: f32 = 0.1; // flix 0.3 was set to 0.2
@@ -129,13 +130,13 @@ where
     // inner rate PIDs
     let mut roll_pid = Pid::new(
         vals::RATE_KP_ROLL_PITCH,
-        vals::RATE_KI_ROLL_PITCH,
+        vals::RATE_KI_ROLL,
         vals::RATE_KD_ROLL_PITCH,
         vals::I_LIMIT_ROLL_PITCH,
     );
     let mut pitch_pid = Pid::new(
         vals::RATE_KP_ROLL_PITCH,
-        vals::RATE_KI_ROLL_PITCH,
+        vals::RATE_KI_PITCH,
         vals::RATE_KD_ROLL_PITCH,
         vals::I_LIMIT_ROLL_PITCH,
     );
