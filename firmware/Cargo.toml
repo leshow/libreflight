@@ -41,11 +41,16 @@ embedded-hal-async = "1.0"
 embedded-hal-bus = { version = "0.3", features = ["async", "defmt-03"] }
 # our fork until the command fix is released, esc commands get ignored without it
 # https://github.com/Ragarnoy/embassy-dshot/pull/11
-embassy-dshot = { path = "../third_party/embassy-dshot", features = ["rp235xa", "defmt"] }
+embassy-dshot = { path = "../third_party/embassy-dshot", features = [
+    "rp235xa",
+    "defmt",
+] }
 embassy-sync = "0.9.0"
 embassy-futures = "0.1.2"
 # 0.7 needs a newer usb driver than embassy-rp 0.10 has
-embassy-usb = { version = "0.6", default-features = false, features = ["defmt"] }
+embassy-usb = { version = "0.6", default-features = false, features = [
+    "defmt",
+] }
 
 defmt = "1"
 # disable-blocking-mode: probe-rs puts RTT into blocking mode by default, so a print blocks the
@@ -69,8 +74,6 @@ protocol = { path = "../protocol" }
 [features]
 default = []
 mini_flash_2m = []
-test_oneshot = []
-visualize = []
 
 [profile.release]
 debug = true

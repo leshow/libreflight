@@ -11,7 +11,7 @@ use serialport::{SerialPortType, UsbPortInfo};
 use crate::{
     link::{self, Board, Event, Link},
     tabs::{self, Tabs},
-    theme,
+    theme::{self, Lang, Text},
 };
 
 /// how often to look for new ports
@@ -26,18 +26,21 @@ const CONNECT_SIZE: Vec2 = egui::vec2(100.0, 28.0);
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Port {
     path: String,
-    label: String,
-    ours: bool,
+    is_libreflight: bool,
+    usb: UsbPortInfo,
 }
 
 impl Port {
     fn new(path: String, usb: UsbPortInfo) -> Self {
-        let name = usb.product.as_deref().unwrap_or("usb serial");
         Self {
-            label: format!("{name} ({path})"),
-            ours: usb.manufacturer.as_deref() == Some("libreflight"),
+            is_libreflight: matches!(usb.manufacturer.as_deref(), Some("libreflight")),
+            usb,
             path,
         }
+    }
+    fn to_label(&self) -> String {
+        let name = self.usb.product.as_deref().unwrap_or("usb serial");
+        format!("{name} ({})", self.path)
     }
 }
 
@@ -90,9 +93,10 @@ impl State {
 #[derive(Default)]
 pub struct App {
     ports: Vec<Port>,
-    ports_checked: Option<Instant>,
+    last_checked: Option<Instant>,
     selected: Option<String>,
     state: State,
+    lang: Lang,
 }
 
 impl eframe::App for App {
@@ -145,12 +149,12 @@ impl App {
 
     fn refresh_ports(&mut self) {
         if self
-            .ports_checked
+            .last_checked
             .is_some_and(|at| at.elapsed() < PORT_REFRESH)
         {
             return;
         }
-        self.ports_checked = Some(Instant::now());
+        self.last_checked = Some(Instant::now());
         self.ports = serialport::available_ports()
             .unwrap_or_default()
             .into_iter()
@@ -163,7 +167,7 @@ impl App {
         let connected = |path: &String| self.ports.iter().any(|port| port.path == *path);
         if !self.selected.as_ref().is_some_and(connected) {
             // only pick our own boards, anything else is up to the user
-            let ours = self.ports.iter().find(|port| port.ours);
+            let ours = self.ports.iter().find(|port| port.is_libreflight);
             self.selected = ours.map(|port| port.path.clone());
         }
     }
@@ -172,11 +176,14 @@ impl App {
     fn status(&self, ui: &Ui) -> (Color32, String) {
         let palette = theme::current(ui);
         match &self.state {
-            State::Disconnected => (ui.visuals().weak_text_color(), "not connected".into()),
-            State::Connecting(_) => (palette.connecting, "connecting...".into()),
+            State::Disconnected => (
+                ui.visuals().weak_text_color(),
+                self.text().disconnected.into(),
+            ),
+            State::Connecting(_) => (palette.connecting, self.text().connecting.into()),
             State::Connected(session) => (
                 palette.connected,
-                format!("connected to {}", session.board.name),
+                format!("{} {}", self.text().connected_to, session.board.name),
             ),
             State::Failed(reason) => (palette.error, reason.clone()),
         }
@@ -202,8 +209,8 @@ impl App {
     fn connect_button(&mut self, ui: &mut Ui) {
         let palette = theme::current(ui);
         let (text, color) = match self.state.link() {
-            Some(_) => ("disconnect", palette.disconnect_button),
-            None => ("connect", palette.connect_button),
+            Some(_) => (self.text().disconnect, palette.disconnect_button),
+            None => (self.text().connect, palette.connect_button),
         };
         let button = Button::new(theme::bold(text).color(palette.button_text))
             .fill(color)
@@ -225,9 +232,9 @@ impl App {
             .iter()
             .find(|port| Some(&port.path) == self.selected.as_ref());
         let text = match selected {
-            Some(port) => port.label.as_str(),
-            None if self.ports.is_empty() => "no boards found",
-            None => "pick a port",
+            Some(port) => port.to_label(),
+            None if self.ports.is_empty() => self.text().no_boards_found.into(),
+            None => self.text().pick_port.into(),
         };
         // can't switch while connected
         ui.add_enabled_ui(self.state.link().is_none(), |ui| {
@@ -237,11 +244,11 @@ impl App {
                 .show_ui(ui, |ui| {
                     for port in &self.ports {
                         let path = Some(port.path.clone());
-                        ui.selectable_value(&mut self.selected, path, &port.label);
+                        ui.selectable_value(&mut self.selected, path, port.to_label());
                     }
                 });
             // laid out right to left, so this ends up in front
-            let label = ui.weak("Port");
+            let label = ui.weak(self.text().port);
             combo.response.labelled_by(label.id);
         });
     }
@@ -265,8 +272,14 @@ impl App {
     }
 
     fn content(&mut self, ui: &mut Ui) {
+        let text = self.text();
         let State::Connected(session) = &mut self.state else {
-            welcome(ui);
+            ui.vertical_centered(|ui| {
+                // a third of the way down
+                ui.add_space(ui.available_height() / 3.0);
+                ui.heading(text.welcome);
+                ui.weak(text.welcome_hint);
+            });
             return;
         };
         session.tabs.show(
@@ -276,15 +289,10 @@ impl App {
             self.selected.as_deref().unwrap_or_default(),
         );
     }
-}
 
-fn welcome(ui: &mut Ui) {
-    ui.vertical_centered(|ui| {
-        // a third of the way down
-        ui.add_space(ui.available_height() / 3.0);
-        ui.heading("Welcome to libreflight");
-        ui.weak("Plug in your board, then press Connect");
-    });
+    fn text(&self) -> &'static Text {
+        self.lang.text()
+    }
 }
 
 #[cfg(test)]

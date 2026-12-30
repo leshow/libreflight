@@ -23,7 +23,6 @@ use static_cell::StaticCell;
 
 use {defmt_rtt as _, panic_probe as _};
 
-mod bench;
 mod config;
 mod flash;
 mod flight;
@@ -39,7 +38,6 @@ pub use flash::Flash;
 pub use motors::Dshot;
 pub use usb::UsbDriver;
 
-use imu::Sensor;
 use motors::Motors;
 use radio::{CONTROLS, Controls};
 
@@ -100,14 +98,6 @@ where
     R: FnOnce() -> UartRx<'static, Async> + Send + 'static,
     U: FnOnce() -> UsbDriver + Send + 'static,
 {
-    if cfg!(feature = "visualize") {
-        match Sensor::init(board.imu).await {
-            Ok(icm) => bench::visualize(icm, board.int1).await,
-            Err(e) => error!("ICM42688 init failed: {}", e),
-        }
-        return;
-    }
-
     // radio is the chattiest task here (~250 frames/sec), running it on core1 keeps its uart/dma
     // work off the core running the 1kHz control loop. usb goes there for the same reason
     let (radio, usb, name) = (board.radio, board.usb, board.name);

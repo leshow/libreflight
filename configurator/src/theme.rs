@@ -20,6 +20,33 @@ macro_rules! palette {
     };
 }
 
+// one column per language, a missing translation won't compile
+macro_rules! ui_text {
+    ($($name:ident: ($en:expr)),+ $(,)?) => { // add ($en:expr, $fr:expr)
+        /// all the text in the ui
+        pub struct Text {
+            $(pub $name: &'static str,)+
+        }
+
+        static EN: Text = Text { $($name: $en,)+ };
+        // static FR: Text = Text { $($name: $fr,)+ };
+    };
+}
+
+ui_text! {
+    // text             english
+    connecting:         ("connecting..."),
+    connected_to:       ("connected to"),
+    connect:            ("connect"),
+    disconnect:         ("disconnect"),
+    disconnected:       ("disconnected"),
+    no_boards_found:    ("no boards found"),
+    pick_port:          ("pick a port"),
+    port:               ("Port"),
+    welcome:            ("Welcome to libreflight"),
+    welcome_hint:       ("Plug in your board, then press Connect"),
+}
+
 palette! {
     // role                 light                 dark
     accent:            (colors::TEAL,          colors::CYAN),
@@ -54,6 +81,22 @@ pub fn current(ui: &Ui) -> &'static Palette {
         &DARK
     } else {
         &LIGHT
+    }
+}
+
+/// languages the ui can be shown in
+#[derive(Clone, Copy, PartialEq, Default, Debug, Eq)]
+pub enum Lang {
+    #[default]
+    En,
+}
+
+impl Lang {
+    /// the text for this language
+    pub fn text(self) -> &'static Text {
+        match self {
+            Lang::En => &EN,
+        }
     }
 }
 
