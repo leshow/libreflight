@@ -141,7 +141,17 @@ during retries. Flight requires a successful calibration. The offsets live in
 RAM until reboot and are subtracted before fusion and rate control. A slow
 steady turn can still be learned as bias. Yaw remains relative.
 
-The arm switch has to be seen off once after boot, and the throttle has to be low. Losing the radio for 500ms disarms, and the throttle has to be low again to re-arm.
+**Arming immediately commands idle on all four motors.** Remove props
+for bench checks. Toggle the arm switch from off to on with throttle below
+5%. A rejected high-throttle arm attempt requires another switch cycle.
+
+Until throttle first reaches 5%, the motors receive equal idle commands.
+After that, roll, pitch and yaw corrections stay active even at zero
+throttle. Below 5% the integral terms clear, while P and D can still
+raise motor speed above idle. **Disarm to stop the motors.**
+
+A 500 ms loss of receiver frames disarms the quad. Once the link returns,
+switch off and arm again at low throttle.
 
 If the IMU FIFO overflows or a valid sample fails to arrive within 20 ms,
 flight stops sending throttle and repeats the DShot motor stop command.

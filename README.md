@@ -4,6 +4,10 @@ RP2350 flight controller firmware built on Embassy, with a desktop configurator
 for [libreFC](https://github.com/leshow/libreFC) and
 [libreESC](https://github.com/leshow/libreESC). The PID gains are still untuned.
 
+**Arming commands all four motors to spin immediately.** Remove propellers
+for bench checks. Use the arm switch to stop the motors. See
+[arming and low throttle](firmware/README.md#arming).
+
 ## Getting started
 
 Use stable Rust with Cargo. Initialize the DShot submodule before running

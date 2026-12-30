@@ -15,7 +15,7 @@ use flight_core::{
     flight::{
         filters::{GYRO_LPF_HZ, Lpf3},
         fusion::RAD_TO_DEG,
-        pid::Pid,
+        pid::{Integral, Pid},
         sensors::AttitudeEstimator,
     },
 };
@@ -149,7 +149,6 @@ where
     let mut target_yaw: f32 = 0.0;
     let mut yaw_init = false;
     let mut arm_gate = ArmGate::default();
-    let mut last_armed = false;
     let mut last_refused = false;
 
     while let Some((accel, gyro)) = sensor
@@ -199,6 +198,7 @@ where
             switch: c.armed,
             throttle: c.throttle,
         });
+        let was_armed = arm_gate.is_armed();
         let armed = arm_gate.update(arm_input);
 
         // say why once, not every tick
@@ -208,16 +208,15 @@ where
         }
         last_refused = refused;
 
-        if !last_armed && armed {
+        if !was_armed && armed {
             info!("ARMED");
             roll_pid.reset();
             pitch_pid.reset();
             yaw_pid.reset();
             yaw_init = false;
-        } else if last_armed && !armed {
+        } else if was_armed && !armed {
             info!("DISARMED");
         }
-        last_armed = armed;
 
         // fusion tracking above always runs regardless of arm state, so there's no cold-start
         // lag in the attitude estimate the moment it does arm
@@ -228,6 +227,12 @@ where
             }
             continue;
         };
+
+        // zero mixer input maps to the dshot idle floor on all four motors
+        if arm_gate == ArmGate::Idle {
+            motors.set_motors(0.0, 0.0, 0.0, 0.0).await;
+            continue;
+        }
 
         if !yaw_init {
             target_yaw = actual_yaw;
@@ -249,15 +254,6 @@ where
             0.0
         };
 
-        // TODO: this is like betaflight's MOTOR_STOP, off by default
-        // a stick dip below 5% mid-flight kills all attitude authority
-        // dropping this early return would let
-        // THROTTLE_MIN idle the motors from arm instead. means armed always = spinning
-        if ctrl.throttle < MIN_THROTTLE {
-            motors.turn_off().await;
-            continue;
-        }
-
         // outer angle-P loop: stick angle -> rate setpoint
         let target_roll = ctrl.roll * vals::MAX_TILT_RAD;
         let target_pitch = ctrl.pitch * vals::MAX_TILT_RAD;
@@ -278,10 +274,15 @@ where
         let pitch_rate_sp = vals::ANGLE_P_ROLL_PITCH * pitch_diff;
         let yaw_rate_sp = vals::ANGLE_P_YAW * util::wrap_angle(target_yaw - actual_yaw) + yaw_ff;
 
-        // inner rate PID: rate setpoint vs actual gyro rate -> torque
-        let roll_torque = roll_pid.update(roll_rate_sp, gyro.x, dt);
-        let pitch_torque = pitch_pid.update(pitch_rate_sp, gyro.y, dt);
-        let yaw_torque = motors.yaw(yaw_pid.update(yaw_rate_sp, gyro.z, dt));
+        // keep p and d active on throttle cuts without winding up on the ground
+        let integral = if ctrl.throttle < MIN_THROTTLE {
+            Integral::Reset
+        } else {
+            Integral::Accumulate
+        };
+        let roll_torque = roll_pid.update(roll_rate_sp, gyro.x, dt, integral);
+        let pitch_torque = pitch_pid.update(pitch_rate_sp, gyro.y, dt, integral);
+        let yaw_torque = motors.yaw(yaw_pid.update(yaw_rate_sp, gyro.z, dt, integral));
 
         // THROTTLE_CAP applied to the commanded throttle here, before mixing like betaflight's scale
         let capped_throttle = ctrl.throttle * (crate::THROTTLE_CAP as f32 / 100.0);
