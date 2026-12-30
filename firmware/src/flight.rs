@@ -270,9 +270,9 @@ where
         let yaw_rate_sp = vals::ANGLE_P_YAW * util::wrap_angle(target_yaw - actual_yaw) + yaw_ff;
 
         // inner rate PID: rate setpoint vs actual gyro rate -> torque
-        let roll_torque = roll_pid.update(roll_rate_sp - gyro.x, dt);
-        let pitch_torque = pitch_pid.update(pitch_rate_sp - gyro.y, dt);
-        let yaw_torque = motors.yaw(yaw_pid.update(yaw_rate_sp - gyro.z, dt));
+        let roll_torque = roll_pid.update(roll_rate_sp, gyro.x, dt);
+        let pitch_torque = pitch_pid.update(pitch_rate_sp, gyro.y, dt);
+        let yaw_torque = motors.yaw(yaw_pid.update(yaw_rate_sp, gyro.z, dt));
 
         // THROTTLE_CAP applied to the commanded throttle here, before mixing like betaflight's scale
         let capped_throttle = ctrl.throttle * (crate::THROTTLE_CAP as f32 / 100.0);
