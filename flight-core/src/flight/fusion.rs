@@ -257,7 +257,7 @@ impl<S> FusionBuilder<S, Vqf> {
 ///
 /// # Example
 /// ```rust
-/// use libs::flight::fusion::FusionBuilder;
+/// use flight_core::flight::fusion::FusionBuilder;
 ///
 /// let mut fusion = FusionBuilder::new()
 ///     .icm20948()

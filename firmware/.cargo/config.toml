@@ -16,12 +16,13 @@ rustflags = ["-C", "target-cpu=cortex-m33"]
 
 [alias]
 # pick a board with --bin, e.g. `cargo flash-usb --bin libre_fc`
-# same as plain `cargo run --release` - spelled out for symmetry with flash-probe
-flash-usb = "run --release"
+# same as plain `cargo run --profile firmware` - spelled out for symmetry with flash-probe
+flash-usb = "run --profile firmware"
 # use pi debug probe: need to connect SWD|SWCLK|SWDIO and it will flash + stream defmt over RTT instead of BOOTSEL/UF2
 flash-probe = [
 	"run",
-	"--release",
+	"--profile",
+	"firmware",
 	"--config",
 	"target.thumbv8m.main-none-eabihf.runner=\"probe-rs run --chip RP235x --protocol swd\"",
 ]

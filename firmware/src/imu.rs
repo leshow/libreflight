@@ -6,7 +6,7 @@ use embedded_hal_async::spi::SpiDevice;
 use icm426xx::{Config, ICM42688, OutputDataRate};
 use nalgebra::Vector3;
 
-use libs::flight::sensors::{CALIBRATION_SAMPLES, GyroBias, GyroCalibration, ImuRead};
+use flight_core::flight::sensors::{CALIBRATION_SAMPLES, GyroBias, GyroCalibration, ImuRead};
 
 /// spi settings for the ICM42688
 pub fn spi_config() -> SpiConfig {

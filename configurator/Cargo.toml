@@ -1,13 +1,12 @@
 [package]
 name = "configurator"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
 eframe = "0.38"
-protocol = { path = "../protocol" }
+nalgebra.workspace = true
+protocol.workspace = true
 serialport = "4.10"
 tracing = "0.1"
 tracing-subscriber = "0.3"
-
-nalgebra = { version = "0.35", default-features = false, features = ["libm-force"] }

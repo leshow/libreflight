@@ -7,7 +7,7 @@ use crate::{
 use embassy_rp::gpio::Input;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_hal_async::spi::SpiDevice;
-use libs::flight::{
+use flight_core::flight::{
     fusion::RAD_TO_DEG,
     sensors::{AttitudeEstimator, ImuRead, ONE_G},
 };

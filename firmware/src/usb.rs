@@ -99,7 +99,7 @@ fn read(topic: Topic) -> Telemetry {
             let inputs = CONTROLS.try_get().map(|(ctrl, at)| ArmInputs {
                 age_ms: at.elapsed().as_millis().min(u64::from(u32::MAX)) as u32,
                 arm_switch: ctrl.armed,
-                low_throttle: ctrl.throttle < libs::arming::MIN_THROTTLE,
+                low_throttle: ctrl.throttle < flight_core::arming::MIN_THROTTLE,
             });
             Telemetry::Imu { imu, inputs }
         }

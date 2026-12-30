@@ -9,7 +9,7 @@ use embassy_time::{Duration, Instant};
 
 use {defmt_rtt as _, panic_probe as _};
 
-use libs::{
+use flight_core::{
     arming::{ArmGate, ArmInput, MIN_THROTTLE},
     flight::{
         fusion::RAD_TO_DEG,
@@ -19,7 +19,7 @@ use libs::{
 };
 
 mod vals {
-    use libs::flight::fusion;
+    use flight_core::flight::fusion;
 
     // scales max tilt between 0 to MAX_TILT_RAD
     pub const MAX_TILT_RAD: f32 = 25.0 * fusion::DEG_TO_RAD;
@@ -287,7 +287,7 @@ where
         // THROTTLE_CAP applied to the commanded throttle here, before mixing like betaflight's scale
         let capped_throttle = ctrl.throttle * (crate::THROTTLE_CAP as f32 / 100.0);
         let (fl, fr, rl, rr) =
-            libs::mixer::mix_motors(capped_throttle, roll_torque, pitch_torque, yaw_torque);
+            flight_core::mixer::mix_motors(capped_throttle, roll_torque, pitch_torque, yaw_torque);
         let duty = motors.set_motors(fl, fr, rl, rr).await;
 
         if log_count == 0 {

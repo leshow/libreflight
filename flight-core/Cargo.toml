@@ -1,13 +1,12 @@
 [package]
-name = "libs"
-version = "0.1.0"
-edition = "2024"
+name = "flight-core"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
-libm = "0.2.16"
-nalgebra = { version = "0.35", default-features = false, features = [
-	"libm-force",
-] }
+libm.workspace = true
+nalgebra.workspace = true
+protocol.workspace = true
 uf-ahrs = "0.3.1"
 
 [dev-dependencies]

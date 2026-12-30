@@ -26,8 +26,8 @@ Currently, everything is basically functioning but it's not been properly PID tu
 - [x] 4 of 4 motors spin via Oneshot125 on the bench (GPIO10/11/12/13)
 - [x] TPS63802 boost converter + EP2 wired up, whole system (RP2350 + motors) runs and arms/spins purely off battery, no USB - confirms the VSYS/power decision above works in practice
 - [x] EP2 bound to the RadioMaster Pocket (solid LED) - RF link confirmed working end to end
-- [x] all 4 motors + mixer (reusing `libs::mixer`)
-- [x] IMU + fusion (reusing `libs::flight::fusion`)
+- [x] all 4 motors + mixer (reusing `flight_core::mixer`)
+- [x] IMU + fusion (reusing `flight_core::flight::fusion`)
 - [x] DShot via PIO
 - [ ] tune PID values
 
@@ -94,7 +94,8 @@ does not record flight logs.
 ## Motors tab
 
 The normal `mini_zero` build supports USB motor setup with no IMU or receiver.
-Start the app with `cargo run` in `configurator/`, connect and select **Motors**.
+Start the app from the repository root with `just config` or
+`cargo run -p configurator`, connect and select **Motors**.
 Use matching builds. Older protocol v1 builds may offer fewer tabs.
 
 1. Remove propellers and secure the motors. Keep ESC power disconnected
@@ -126,7 +127,8 @@ the settings. Keep these sectors free of other data.
 
 The RP2354A build enables this storage by default. On a Mini, verify the
 installed flash is at least 2 MiB and those sectors are free before enabling
-it with `cargo flash-usb --bin mini_zero --features mini_flash_2m`. Without
+it with `just flash-usb mini_zero --features mini_flash_2m` or, from
+`firmware/`, `cargo flash-usb --bin mini_zero --features mini_flash_2m`. Without
 that feature, layout edits stay in the app. Individual spin tests and Bluejay
 direction saves work with either build.
 
@@ -143,32 +145,50 @@ The arm switch has to be seen off once after boot, and the throttle has to be lo
 
 ## Building
 
-Standalone crate, uses the `stable` toolchain with the `thumbv8m.main-none-eabihf` target.
+Use stable Rust and initialize the DShot submodule from the repository
+root. The [workspace guide](../README.md) covers host tests and checks.
+
+```sh
+git submodule update --init
+rustup target add thumbv8m.main-none-eabihf
+```
+
+With [just](https://github.com/casey/just), run the shortcuts from the root.
+Replace `mini_zero` with `libre_fc` for the libreFC board. Use the flash
+command for your connection.
+
+```sh
+just build                # build both boards
+just size mini_zero       # show flash and ram usage
+just flash-usb mini_zero  # usb in bootsel mode
+just flash mini_zero      # swd and live logs
+just attach mini_zero     # reattach logs without flashing
+just reset                # reset over swd
+```
+
+Without just, run Cargo inside `firmware/` to load the target and runners.
+Both flash aliases select the same `firmware` profile as the build.
 
 ```sh
 cd firmware
-cargo build --release
+cargo build --profile firmware
 ```
 
-Flash over USB/BOOTSEL (no debug probe needed - requires [picotool](https://github.com/raspberrypi/picotool)):
+For USB, put the board in BOOTSEL mode and use
+[picotool](https://github.com/raspberrypi/picotool).
 
 ```sh
-cargo flash-usb --bin mini_zero # or libre_fc
+cargo flash-usb --bin mini_zero
 ```
 
-Or, once SWD is soldered up to a debug probe, flash and get live `defmt` output:
+For SWD, connect the debug probe and use probe-rs for live `defmt` output.
 
 ```sh
-cargo flash-probe --bin mini_zero # or libre_fc
+cargo flash-probe --bin mini_zero
 ```
 
-With [just](https://github.com/casey/just) installed, these work from anywhere in the repo:
-
-```sh
-just flash mini_zero  # same as flash-probe above
-just attach mini_zero # reattach logging to a running board
-just reset            # reset the board over the probe
-```
+The ELF files are in `target/thumbv8m.main-none-eabihf/firmware/` under the
+workspace root. For `just attach`, use the ELF that matches the running image.
 
 ### Setting up the debug probe
 

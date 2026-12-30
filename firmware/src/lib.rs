@@ -31,7 +31,6 @@ pub mod motors;
 mod pins;
 pub mod radio;
 mod sensors;
-mod setup;
 mod usb;
 
 pub use flash::Flash;
@@ -45,10 +44,10 @@ pub(crate) type CtrlRx<'a> = watch::Receiver<'a, CriticalSectionRawMutex, (Contr
 pub(crate) type CtrlTx<'a> = watch::Sender<'a, CriticalSectionRawMutex, (Controls, Instant), 1>;
 
 /// How many loop iterations to skip between log lines.
-/// Override at build time: `LOG_RATE=200 cargo flash-s3` (default: 500).
+/// Override at build time: `LOG_RATE=200 just flash mini_zero` (default: 500).
 const LOG_EVERY_N: u32 = {
     let every = match option_env!("LOG_RATE") {
-        Some(s) => libs::flight::parse_u64(s),
+        Some(s) => flight_core::flight::parse_u64(s),
         None => 500,
     };
     every as u32
@@ -58,7 +57,7 @@ const LOG_EVERY_N: u32 = {
 const THROTTLE_CAP: u8 = {
     match option_env!("THROTTLE_CAP") {
         Some(s) => {
-            let v = libs::flight::parse_u64(s);
+            let v = flight_core::flight::parse_u64(s);
             assert!(v <= 100, "THROTTLE_CAP must be 0..=100");
             v as u8
         }

@@ -25,10 +25,12 @@ pub fn get_port() -> u16 {
 pub mod arming;
 pub mod calibrate;
 pub mod control;
+pub mod flash;
 pub mod flight;
 pub mod level_correction;
 pub mod mag_calibration;
 pub mod mixer;
+pub mod setup;
 #[cfg(feature = "telemetry")]
 pub mod telemetry;
 

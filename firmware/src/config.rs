@@ -12,9 +12,9 @@ use embassy_time::{Duration, Instant, Timer};
 use crate::{
     Flash,
     motors::{Config, Motors},
-    setup::Control,
     usb,
 };
+use flight_core::setup::Control;
 use protocol::{Edit, Layout, Outcome};
 
 pub(crate) static LAYOUT: Watch<CriticalSectionRawMutex, (Layout, bool), 0> = Watch::new();

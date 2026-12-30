@@ -1,5 +1,5 @@
 //! magnetometer hard-iron/soft-iron calibration - ported from peterkrull/mag-calibrator-rs
-//! (https://github.com/peterkrull/mag-calibrator-rs, Apache-2.0), bumped from its pinned
+//! (<https://github.com/peterkrull/mag-calibrator-rs>, Apache-2.0), bumped from its pinned
 //! nalgebra 0.32 to the 0.35 this workspace already uses, plus the get_mean_distance() fix
 //! from holsatus-flight's copy of the same algorithm (returns 0.0 until the sample buffer is
 //! actually full)
