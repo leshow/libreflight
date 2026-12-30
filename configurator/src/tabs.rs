@@ -6,7 +6,10 @@ mod receiver;
 mod sensors;
 mod setup;
 
-use crate::link::{Board, Link, MotorReply};
+use crate::{
+    link::{Board, Link, MotorReply},
+    text::text,
+};
 use eframe::egui::{self, Button, Ui};
 use motors::Motors;
 use protocol::{Telemetry, Topic};
@@ -35,22 +38,22 @@ pub fn navigation(ui: &mut Ui, tabs: Option<&Tabs>) -> Option<Tab> {
     let button = |tab, name: &'static str| {
         Button::selectable(tabs.is_some_and(|t| t.selected == tab), name).min_size(size)
     };
-    let setup = ui.add_enabled(tabs.is_some(), button(Tab::Setup, "Setup"));
+    let setup = ui.add_enabled(tabs.is_some(), button(Tab::Setup, text().setup));
     let sensors = ui
         .add_enabled(
             tabs.is_some_and(|t| t.sensors.is_some()),
-            button(Tab::Sensors, "Sensors"),
+            button(Tab::Sensors, text().sensors),
         )
-        .on_disabled_hover_text("Requires firmware with IMU telemetry");
+        .on_disabled_hover_text(text().needs_imu);
     let receiver = ui
         .add_enabled(
             tabs.is_some_and(Tabs::has_receiver),
-            button(Tab::Receiver, "Receiver"),
+            button(Tab::Receiver, text().receiver),
         )
-        .on_disabled_hover_text("Requires firmware with receiver telemetry");
+        .on_disabled_hover_text(text().needs_receiver);
     let motors = ui.add_enabled(
         tabs.is_some_and(Tabs::has_motors),
-        button(Tab::Motors, "Motors"),
+        button(Tab::Motors, text().motors),
     );
     [
         (setup, Tab::Setup),

@@ -1,6 +1,6 @@
 //! one request per display interval, only from the visible tab
 
-use crate::link::Link;
+use crate::{link::Link, text::text};
 use eframe::egui::Ui;
 use protocol::Topic;
 use std::time::{Duration, Instant};
@@ -22,7 +22,11 @@ impl Playback {
     pub fn poll(&mut self, ui: &mut Ui, link: &Link, topic: Topic) -> Instant {
         let now = Instant::now();
         if ui
-            .button(if self.paused() { "Resume" } else { "Pause" })
+            .button(if self.paused() {
+                text().resume
+            } else {
+                text().pause
+            })
             .clicked()
         {
             *self = if self.paused() {

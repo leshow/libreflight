@@ -1,6 +1,6 @@
 //! read-only view of the controls consumed by flight
 
-use crate::{graph::Graph, link::Link, telemetry::Playback, theme};
+use crate::{graph::Graph, link::Link, telemetry::Playback, text::text, theme};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui};
 use protocol::{RX_TIMEOUT_MS, ReceiverSample, Switch, Topic};
 use std::time::{Duration, Instant};
@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 fn axes(ui: &Ui) -> [(&'static str, Color32); 4] {
     let palette = theme::current(ui);
     [
-        ("Roll", palette.roll),
-        ("Pitch", palette.pitch),
-        ("Throttle", palette.throttle),
-        ("Yaw", palette.yaw),
+        (text().roll, palette.roll),
+        (text().pitch, palette.pitch),
+        (text().throttle, palette.throttle),
+        (text().yaw, palette.yaw),
     ]
 }
 
@@ -77,11 +77,11 @@ impl Receiver {
         let palette = theme::current(ui);
         let now = ui
             .horizontal(|ui| {
-                ui.heading("Receiver");
+                ui.heading(text().receiver);
                 ui.weak("CRSF / 25 Hz");
                 let now = self.playback.poll(ui, link, Topic::Receiver);
                 if self.playback.paused() {
-                    ui.colored_label(palette.connecting, "Paused");
+                    ui.colored_label(palette.connecting, text().paused);
                 }
                 now
             })
@@ -90,18 +90,21 @@ impl Receiver {
         egui::ScrollArea::vertical().show(ui, |ui| {
             match self.signal(now) {
                 Signal::Waiting => {
-                    ui.weak("Waiting for telemetry");
+                    ui.weak(text().waiting_telemetry);
                 }
                 Signal::NoFrames => {
-                    ui.colored_label(palette.connecting, "Waiting for CRSF frames");
+                    ui.colored_label(palette.connecting, text().waiting_crsf);
                 }
                 Signal::Lost => {
-                    ui.colored_label(palette.error, "Receiver signal lost");
+                    ui.colored_label(palette.error, text().receiver_lost);
                 }
                 Signal::Live(frame, age) => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(palette.connected, format!("Last frame {age} ms ago"));
-                        ui.weak("Config mode / arming locked");
+                        ui.colored_label(
+                            palette.connected,
+                            text().last_frame.replace("{age}", &age.to_string()),
+                        );
+                        ui.weak(text().config_mode);
                     });
                     ui.add_space(6.);
                     if ui.available_width() >= 500. {
@@ -118,7 +121,7 @@ impl Receiver {
             ui.add_space(8.);
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::bold("Input history (%)").color(theme::current(ui).accent));
+                    ui.label(theme::bold(text().input_history).color(theme::current(ui).accent));
                     self.history.window(ui);
                 });
                 self.history.show(ui, now, axes(ui), 100.);
@@ -129,7 +132,7 @@ impl Receiver {
 
 fn channels(ui: &mut Ui, frame: ReceiverSample) {
     ui.group(|ui| {
-        ui.label(theme::bold("Channels (%)").color(theme::current(ui).accent));
+        ui.label(theme::bold(text().channels).color(theme::current(ui).accent));
         ui.separator();
         for (((name, color), value), minimum) in axes(ui)
             .into_iter()
@@ -147,9 +150,9 @@ fn channels(ui: &mut Ui, frame: ReceiverSample) {
             ("AUX4 / SD", toggle(frame.sd)),
         ] {
             let (fraction, label) = match position {
-                Switch::Low => (0., "Low"),
-                Switch::Mid => (0.5, "Mid"),
-                Switch::High => (1., "High"),
+                Switch::Low => (0., text().low),
+                Switch::Mid => (0.5, text().mid),
+                Switch::High => (1., text().high),
             };
             bar(ui, name, fraction, label, ui.visuals().weak_text_color());
         }
@@ -190,17 +193,17 @@ fn bar(ui: &mut Ui, name: &str, fraction: f32, text: &str, color: Color32) {
 fn sticks(ui: &mut Ui, frame: ReceiverSample) {
     let [roll, pitch, throttle, yaw] = percent(frame);
     ui.group(|ui| {
-        ui.label(theme::bold("Sticks / Mode 2").color(theme::current(ui).accent));
+        ui.label(theme::bold(text().sticks).color(theme::current(ui).accent));
         ui.separator();
         ui.columns_const(|[left, right]| {
-            stick(left, "Yaw / Throttle", yaw, throttle * 2. - 100.);
-            stick(right, "Roll / Pitch", roll, pitch);
+            stick(left, text().yaw_throttle, yaw, throttle * 2. - 100.);
+            stick(right, text().roll_pitch, roll, pitch);
         });
         ui.separator();
         ui.label(if frame.arm_switch {
-            "Arm switch on"
+            text().arm_switch_on
         } else {
-            "Arm switch off"
+            text().arm_switch_off
         });
     });
 }
@@ -294,9 +297,9 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             for label in [
-                "Channels (%)",
-                "Arm switch off",
-                "Input history (%)",
+                text().channels,
+                text().arm_switch_off,
+                text().input_history,
                 "-100.0",
                 "50.0",
             ] {

@@ -2,7 +2,7 @@
 //! one model unit runs from the centerline to a motor
 //! screen sizes use egui points and angles use radians
 
-use crate::theme;
+use crate::{text::text, theme};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui};
 use nalgebra::{UnitQuaternion, Vector3};
 use std::f32::consts::TAU;
@@ -259,7 +259,7 @@ pub fn show(ui: &mut Ui, attitude: UnitQuaternion<f32>) {
     painter.text(
         nose,
         Align2::CENTER_CENTER,
-        "FRONT",
+        text().front,
         FontId::proportional(LABEL_SIZE),
         palette.accent,
     );

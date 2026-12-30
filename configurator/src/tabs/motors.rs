@@ -1,6 +1,6 @@
 //! motor setup, looking down from above
 
-use crate::{link::Link, theme};
+use crate::{link::Link, text::text, theme};
 use eframe::egui::{
     self, Align2, Button, Color32, FontId, Key, Painter, Pos2, Sense, Shape, Stroke, Ui, Vec2,
 };
@@ -26,6 +26,43 @@ enum Activity {
     Editing(Edit),
 }
 
+// last thing that happened, shown under the controls
+#[derive(Clone, Copy)]
+enum Status {
+    Empty,
+    Testing(Pad),
+    StopSent,
+    Sending,
+    Rejected,
+    WriteFailed,
+    LayoutSaved,
+    DirectionSaved,
+    DirectionSent,
+    Unexpected,
+}
+
+impl Status {
+    fn message(self) -> String {
+        match self {
+            Self::Empty => "",
+            Self::Testing(pad) => {
+                return text()
+                    .testing_pad
+                    .replace("{pad}", &pad.number().to_string());
+            }
+            Self::StopSent => text().stop_sent,
+            Self::Sending => text().sending,
+            Self::Rejected => text().edit_rejected,
+            Self::WriteFailed => text().layout_write_failed,
+            Self::LayoutSaved => text().layout_saved,
+            Self::DirectionSaved => text().direction_saved,
+            Self::DirectionSent => text().direction_sent,
+            Self::Unexpected => text().unexpected_reply,
+        }
+        .into()
+    }
+}
+
 pub struct Motors {
     layout: Layout,
     // preview-only boards have no saved layout
@@ -34,7 +71,7 @@ pub struct Motors {
     props_removed: bool,
     seq: u32,
     activity: Activity,
-    status: String,
+    status: Status,
 }
 
 impl Motors {
@@ -47,7 +84,7 @@ impl Motors {
             props_removed: false,
             seq: 0,
             activity: Activity::Idle,
-            status: String::new(),
+            status: Status::Empty,
         }
     }
 
@@ -60,19 +97,16 @@ impl Motors {
         }
         self.activity = Activity::Idle;
         self.status = match (edit, outcome) {
-            (_, Outcome::Rejected) => "Wait for the motor to stop and retry.",
-            (_, Outcome::StorageError) => "Layout write failed. Check after reboot.",
+            (_, Outcome::Rejected) => Status::Rejected,
+            (_, Outcome::StorageError) => Status::WriteFailed,
             (Edit::SaveLayout(layout), Outcome::LayoutSaved) => {
                 self.saved = Some(layout);
-                "Layout saved. Reboot to apply."
+                Status::LayoutSaved
             }
-            (Edit::SaveDirection(_), Outcome::SentToEsc) => "Save sent. Power cycle and retest.",
-            (Edit::SetDirection { .. }, Outcome::SentToEsc) => {
-                "Command sent. Check rotation by sight."
-            }
-            _ => "Unexpected reply. Verify before retrying.",
-        }
-        .into();
+            (Edit::SaveDirection(_), Outcome::SentToEsc) => Status::DirectionSaved,
+            (Edit::SetDirection { .. }, Outcome::SentToEsc) => Status::DirectionSent,
+            _ => Status::Unexpected,
+        };
     }
 
     fn spinning(&self) -> bool {
@@ -83,7 +117,7 @@ impl Motors {
         link.spin(Spin::Stop);
         if self.spinning() {
             self.activity = Activity::Coasting(Instant::now());
-            self.status = "Stop sent".into();
+            self.status = Status::StopSent;
         }
     }
 
@@ -98,7 +132,7 @@ impl Motors {
         }
         self.seq = self.seq.wrapping_add(1);
         self.activity = Activity::Editing(edit);
-        self.status = "Sending...".into();
+        self.status = Status::Sending;
         link.edit(self.seq, edit);
     }
 
@@ -127,7 +161,7 @@ impl Motors {
                     started: now,
                     last_sent: now,
                 };
-                self.status = format!("Testing pad {} at idle", self.selected.number());
+                self.status = Status::Testing(self.selected);
             }
             _ => return,
         }
@@ -153,12 +187,12 @@ impl Motors {
             self.stop(link);
         }
         ui.horizontal(|ui| {
-            ui.heading("Motors");
+            ui.heading(text().motors);
             ui.weak("DShot300");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
-                        Button::new(theme::bold("Stop all").color(palette.button_text))
+                        Button::new(theme::bold(text().stop_all).color(palette.button_text))
                             .fill(palette.disconnect_button),
                     )
                     .clicked()
@@ -183,31 +217,32 @@ impl Motors {
                     {
                         self.selected = pad;
                     }
-                    ui.weak("Top view. Arrows show target rotation.");
+                    ui.weak(text().top_view);
                 });
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.set_width(202.);
                     ui.add_enabled_ui(!busy, |ui| self.mapping(ui, link));
                     ui.separator();
-                    ui.checkbox(&mut self.props_removed, "Propellers removed");
+                    ui.checkbox(&mut self.props_removed, text().props_removed);
                     let ready = self.props_removed
                         && !escape
                         && !matches!(self.activity, Activity::Editing(_));
                     let spin = ui.add_enabled(
                         ready,
-                        Button::new(theme::bold("Hold to spin")).min_size(egui::vec2(195., 34.)),
+                        Button::new(theme::bold(text().hold_to_spin))
+                            .min_size(egui::vec2(195., 34.)),
                     );
                     self.hold(&spin, link);
                     ui.separator();
-                    ui.label(theme::bold("ESC direction"));
+                    ui.label(theme::bold(text().esc_direction));
                     ui.add_enabled_ui(ready && matches!(self.activity, Activity::Idle), |ui| {
                         ui.horizontal(|ui| {
-                            for (text, direction) in [
-                                ("Normal", Direction::Normal),
-                                ("Reverse", Direction::Reversed),
+                            for (label, direction) in [
+                                (text().normal, Direction::Normal),
+                                (text().reverse, Direction::Reversed),
                             ] {
-                                if ui.button(text).clicked() {
+                                if ui.button(label).clicked() {
                                     self.edit(
                                         link,
                                         Edit::SetDirection {
@@ -218,27 +253,34 @@ impl Motors {
                                 }
                             }
                         });
-                        if ui.button("Save direction to ESC").clicked() {
+                        if ui.button(text().save_direction).clicked() {
                             self.edit(link, Edit::SaveDirection(self.selected));
                         }
                     });
-                    ui.weak("Verify by sight. Motor wiring determines CW or CCW.");
-                    ui.colored_label(palette.accent, &self.status);
+                    ui.weak(text().verify_by_sight);
+                    ui.colored_label(palette.accent, self.status.message());
                 });
             });
         });
     }
 
     fn mapping(&mut self, ui: &mut Ui, link: &Link) {
-        let Some((_, name, cw)) = corners(self.layout)
+        let names = [
+            text().front_left,
+            text().front_right,
+            text().rear_left,
+            text().rear_right,
+        ];
+        let Some(((_, cw), name)) = corners(self.layout)
             .into_iter()
-            .find(|(p, _, _)| *p == self.selected)
+            .zip(names)
+            .find(|((p, _), _)| *p == self.selected)
         else {
             return;
         };
         ui.label(theme::bold(name).color(theme::current(ui).accent));
         ui.horizontal(|ui| {
-            ui.label("Pad");
+            ui.label(text().pad);
             for pad in Pad::ALL {
                 if ui
                     .selectable_label(pad == self.selected, pad.number().to_string())
@@ -250,37 +292,34 @@ impl Motors {
             }
         });
         ui.label(format!(
-            "GP{}    Target {}",
+            "GP{}    {} {}",
             9 + self.selected.number(),
-            if cw { "CW" } else { "CCW" }
+            text().target,
+            if cw { text().cw } else { text().ccw }
         ));
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.layout.props_out, false, "Props in");
-            ui.selectable_value(&mut self.layout.props_out, true, "Props out");
+            ui.selectable_value(&mut self.layout.props_out, false, text().props_in);
+            ui.selectable_value(&mut self.layout.props_out, true, text().props_out);
         });
         if let Some(saved) = self.saved {
             let changed = saved != self.layout && matches!(self.activity, Activity::Idle);
             if ui
-                .add_enabled(changed, Button::new("Save layout and yaw"))
+                .add_enabled(changed, Button::new(text().save_layout))
                 .clicked()
             {
                 self.edit(link, Edit::SaveLayout(self.layout));
             }
         } else {
-            ui.weak("Preview only. Layout storage disabled.");
+            ui.weak(text().preview_only);
         }
     }
 }
 
-fn corners(layout: Layout) -> [(Pad, &'static str, bool); 4] {
+// each pad and if it turns clockwise, in fl, fr, rl, rr order
+fn corners(layout: Layout) -> [(Pad, bool); 4] {
     let [fl, fr, rl, rr] = layout.pads;
     let inward = !layout.props_out;
-    [
-        (fl, "Front left", inward),
-        (fr, "Front right", !inward),
-        (rl, "Rear left", !inward),
-        (rr, "Rear right", inward),
-    ]
+    [(fl, inward), (fr, !inward), (rl, !inward), (rr, inward)]
 }
 
 fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool) -> Option<Pad> {
@@ -313,12 +352,12 @@ fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool)
     p.text(
         center - egui::vec2(0., width * 0.39),
         Align2::CENTER_CENTER,
-        "FORWARD",
+        text().forward,
         FontId::proportional((width * 0.035).clamp(10., 15.)),
         white,
     );
     let mut clicked = None;
-    for (pos, (pad, _, cw)) in positions.into_iter().zip(corners(layout)) {
+    for (pos, (pad, cw)) in positions.into_iter().zip(corners(layout)) {
         let chosen = selected == pad;
         let hover = response
             .hover_pos()
@@ -352,14 +391,14 @@ fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool)
         p.text(
             pos - egui::vec2(0., radius * 0.15),
             Align2::CENTER_CENTER,
-            format!("Pad {}", pad.number()),
+            format!("{} {}", text().pad, pad.number()),
             FontId::proportional(radius * 0.38),
             white,
         );
         p.text(
             pos + egui::vec2(0., radius * 0.26),
             Align2::CENTER_CENTER,
-            if cw { "CW" } else { "CCW" },
+            if cw { text().cw } else { text().ccw },
             FontId::proportional((radius * 0.24).max(10.)),
             color,
         );
@@ -394,7 +433,7 @@ mod tests {
     fn props_out_flips_all_targets() {
         let layout = Layout::LIBRE;
         assert_eq!(
-            corners(layout).map(|(pad, _, cw)| (pad.number(), cw)),
+            corners(layout).map(|(pad, cw)| (pad.number(), cw)),
             [(2, true), (1, false), (4, false), (3, true)]
         );
         assert_eq!(
@@ -402,7 +441,7 @@ mod tests {
                 props_out: true,
                 ..layout
             })
-            .map(|(_, _, cw)| cw),
+            .map(|(_, cw)| cw),
             [false, true, true, false]
         );
     }
@@ -469,11 +508,11 @@ mod tests {
         frame(&mut motors, button(pad, true), true);
         frame(&mut motors, button(pad, false), true);
         assert_eq!(motors.selected, Pad::Three);
-        let spin = locate(&screen, "Hold to spin");
+        let spin = locate(&screen, text().hold_to_spin);
         frame(&mut motors, button(spin, true), true);
         assert!(!motors.spinning());
         frame(&mut motors, button(spin, false), true);
-        let check = locate(&screen, "Propellers removed");
+        let check = locate(&screen, text().props_removed);
         frame(&mut motors, button(check, true), true);
         frame(&mut motors, button(check, false), true);
         assert!(motors.props_removed);

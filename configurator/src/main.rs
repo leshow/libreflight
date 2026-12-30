@@ -6,6 +6,7 @@ mod graph;
 mod link;
 mod tabs;
 mod telemetry;
+mod text;
 mod theme;
 
 use eframe::egui::ViewportBuilder;
@@ -23,6 +24,7 @@ fn main() -> eframe::Result {
         "libreflight",
         options,
         Box::new(|cc| {
+            text::set_lang(text::Lang::En);
             theme::apply(&cc.egui_ctx);
             Ok(Box::new(app::App::default()))
         }),

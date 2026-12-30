@@ -9,9 +9,10 @@ use eframe::egui::{
 use serialport::{SerialPortType, UsbPortInfo};
 
 use crate::{
-    link::{self, Board, Event, Link},
+    link::{self, Board, CloseReason, Event, Link},
     tabs::{self, Tabs},
-    theme::{self, Lang, Text},
+    text::text,
+    theme,
 };
 
 /// how often to look for new ports
@@ -51,7 +52,7 @@ enum State {
     Disconnected,
     Connecting(Link),
     Connected(Box<Session>),
-    Failed(String),
+    Failed(CloseReason),
 }
 
 struct Session {
@@ -96,7 +97,6 @@ pub struct App {
     last_checked: Option<Instant>,
     selected: Option<String>,
     state: State,
-    lang: Lang,
 }
 
 impl eframe::App for App {
@@ -176,16 +176,13 @@ impl App {
     fn status(&self, ui: &Ui) -> (Color32, String) {
         let palette = theme::current(ui);
         match &self.state {
-            State::Disconnected => (
-                ui.visuals().weak_text_color(),
-                self.text().disconnected.into(),
-            ),
-            State::Connecting(_) => (palette.connecting, self.text().connecting.into()),
+            State::Disconnected => (ui.visuals().weak_text_color(), text().disconnected.into()),
+            State::Connecting(_) => (palette.connecting, text().connecting.into()),
             State::Connected(session) => (
                 palette.connected,
-                format!("{} {}", self.text().connected_to, session.board.name),
+                format!("{} {}", text().connected_to, session.board.name),
             ),
-            State::Failed(reason) => (palette.error, reason.clone()),
+            State::Failed(reason) => (palette.error, reason.message()),
         }
     }
 
@@ -209,8 +206,8 @@ impl App {
     fn connect_button(&mut self, ui: &mut Ui) {
         let palette = theme::current(ui);
         let (text, color) = match self.state.link() {
-            Some(_) => (self.text().disconnect, palette.disconnect_button),
-            None => (self.text().connect, palette.connect_button),
+            Some(_) => (text().disconnect, palette.disconnect_button),
+            None => (text().connect, palette.connect_button),
         };
         let button = Button::new(theme::bold(text).color(palette.button_text))
             .fill(color)
@@ -231,16 +228,16 @@ impl App {
             .ports
             .iter()
             .find(|port| Some(&port.path) == self.selected.as_ref());
-        let text = match selected {
+        let current = match selected {
             Some(port) => port.to_label(),
-            None if self.ports.is_empty() => self.text().no_boards_found.into(),
-            None => self.text().pick_port.into(),
+            None if self.ports.is_empty() => text().no_boards_found.into(),
+            None => text().pick_port.into(),
         };
         // can't switch while connected
         ui.add_enabled_ui(self.state.link().is_none(), |ui| {
             let combo = ComboBox::from_id_salt("port")
                 .width(PORT_PICKER_WIDTH)
-                .selected_text(text)
+                .selected_text(current)
                 .show_ui(ui, |ui| {
                     for port in &self.ports {
                         let path = Some(port.path.clone());
@@ -248,7 +245,7 @@ impl App {
                     }
                 });
             // laid out right to left, so this ends up in front
-            let label = ui.weak(self.text().port);
+            let label = ui.weak(text().port);
             combo.response.labelled_by(label.id);
         });
     }
@@ -272,13 +269,12 @@ impl App {
     }
 
     fn content(&mut self, ui: &mut Ui) {
-        let text = self.text();
         let State::Connected(session) = &mut self.state else {
             ui.vertical_centered(|ui| {
                 // a third of the way down
                 ui.add_space(ui.available_height() / 3.0);
-                ui.heading(text.welcome);
-                ui.weak(text.welcome_hint);
+                ui.heading(text().welcome);
+                ui.weak(text().welcome_hint);
             });
             return;
         };
@@ -288,10 +284,6 @@ impl App {
             &session.board,
             self.selected.as_deref().unwrap_or_default(),
         );
-    }
-
-    fn text(&self) -> &'static Text {
-        self.lang.text()
     }
 }
 
@@ -382,7 +374,7 @@ mod tests {
         assert!(
             matches!(&state, State::Connected(session) if session.tabs.has_motors() && !session.tabs.has_receiver())
         );
-        state.handle(Event::Closed("disconnected".into()));
+        state.handle(Event::Closed(CloseReason::BoardStopped));
         assert!(matches!(state, State::Failed(_)));
     }
 }

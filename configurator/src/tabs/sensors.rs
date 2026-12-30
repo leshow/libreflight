@@ -1,17 +1,17 @@
 //! desktop history of bias-corrected rates and unfiltered acceleration
 
-use crate::{graph::Graph, link::Link, telemetry::Playback, theme};
+use crate::{graph::Graph, link::Link, telemetry::Playback, text::text, theme};
 use eframe::egui::{ScrollArea, Ui};
 use protocol::{Imu, ImuSample, Topic};
 use std::time::{Duration, Instant};
 
 pub fn status(imu: Option<Imu>) -> &'static str {
     match imu {
-        None => "Waiting for telemetry",
-        Some(Imu::Starting) => "Starting IMU",
-        Some(Imu::Missing) => "No IMU detected",
-        Some(Imu::Calibrating) => "Calibrating gyro, keep still",
-        Some(Imu::Fault) => "IMU read failed, retrying",
+        None => text().waiting_telemetry,
+        Some(Imu::Starting) => text().imu_starting,
+        Some(Imu::Missing) => text().imu_missing,
+        Some(Imu::Calibrating) => text().imu_calibrating,
+        Some(Imu::Fault) => text().imu_fault,
         Some(Imu::Live(_)) => "ICM-42688-P",
     }
 }
@@ -55,11 +55,11 @@ impl Sensors {
         let palette = theme::current(ui);
         let now = ui
             .horizontal_wrapped(|ui| {
-                ui.heading("Sensors");
-                ui.weak("1 kHz IMU / 50 Hz preview");
+                ui.heading(text().sensors);
+                ui.weak(text().sensors_rate);
                 let now = self.playback.poll(ui, link, Topic::Imu);
                 if self.playback.paused() {
-                    ui.colored_label(palette.connecting, "Paused");
+                    ui.colored_label(palette.connecting, text().paused);
                 }
                 now
             })
@@ -72,14 +72,23 @@ impl Sensors {
         };
         ScrollArea::vertical().show(ui, |ui| {
             let acceleration = accel(data);
-            chart(ui, now, "Gyroscope (deg/s)", &mut self.gyro, gyro(data), 5.);
-            chart(ui, now, "Accelerometer (g)", &mut self.accel, acceleration, 2.);
+            chart(ui, now, text().gyroscope, &mut self.gyro, gyro(data), 5.);
+            chart(
+                ui,
+                now,
+                text().accelerometer,
+                &mut self.accel,
+                acceleration,
+                2.,
+            );
 
             // at rest the total should be close to one g at any tilt
             let magnitude = nalgebra::Vector3::from(acceleration).norm();
-            let [x,y,z] = data.bias_mdps.map(|v| f32::from(v) / 1000.);
+            let [x, y, z] = data.bias_mdps.map(|v| f32::from(v) / 1000.);
             ui.weak(format!(
-                "Acceleration {magnitude:.3} g     Gyro bias (deg/s)     X {x:+.3}    Y {y:+.3}    Z {z:+.3}"
+                "{} {magnitude:.3} g     {}     X {x:+.3}    Y {y:+.3}    Z {z:+.3}",
+                text().acceleration,
+                text().gyro_bias
             ));
         });
     }

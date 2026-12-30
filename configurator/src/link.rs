@@ -12,6 +12,8 @@ use protocol::{
 use serialport::SerialPort;
 use tracing::{info, warn};
 
+use crate::text::text;
+
 /// how often to ask the board to stay in config mode, it reboots after a second without
 const ASK_EVERY: Duration = Duration::from_millis(100);
 const MAX_REQUEST_AGE: Duration = Duration::from_millis(100);
@@ -35,7 +37,45 @@ pub enum Event {
     Available(Topic),
     Sample(Instant, Telemetry),
     /// link is gone, with the reason. nothing comes after this
-    Closed(String),
+    Closed(CloseReason),
+}
+
+/// why the link closed
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloseReason {
+    CantOpen {
+        path: String,
+        error: String,
+    },
+    Lost(String),
+    NoAnswer,
+    Busy,
+    BoardStopped,
+    EditTimedOut,
+    /// the protocol version the board speaks
+    WrongVersion(u8),
+}
+
+impl CloseReason {
+    /// what to tell the user
+    pub fn message(&self) -> String {
+        match self {
+            // error goes last, so nothing inside it gets replaced
+            Self::CantOpen { path, error } => text()
+                .cant_open
+                .replace("{path}", path)
+                .replace("{error}", error),
+            Self::Lost(error) => text().lost_board.replace("{error}", error),
+            Self::NoAnswer => text().no_answer.into(),
+            Self::Busy => text().board_busy.into(),
+            Self::BoardStopped => text().board_stopped.into(),
+            Self::EditTimedOut => text().edit_timed_out.into(),
+            Self::WrongVersion(board) => text()
+                .wrong_version
+                .replace("{board}", &board.to_string())
+                .replace("{app}", &protocol::VERSION.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +111,7 @@ pub fn run<F: Fn() + Send + 'static>(path: String, wake: F) -> Link {
             }
         };
         if let Err(reason) = exchange(&path, &incoming, &polls, &send) {
-            warn!(path, reason, "link closed");
+            warn!(path, ?reason, "link closed");
             send(Event::Closed(reason));
         }
     });
@@ -177,24 +217,23 @@ impl Connection {
         }
     }
 
-    fn check_timeout(&self) -> Result<(), String> {
+    fn check_timeout(&self) -> Result<(), CloseReason> {
         if let Phase::Editing { since, .. } = self.phase
             && since.elapsed() > Duration::from_secs(1)
         {
-            return Err("motor edit timed out, verify before retrying".into());
+            return Err(CloseReason::EditTimedOut);
         }
         if self.answered.elapsed() <= GIVE_UP {
             return Ok(());
         }
         Err(match self.phase {
-            Phase::Hello => "no answer, is this a libreflight board?",
-            Phase::Entering(_) => "board is busy, disarm it and try again",
-            _ => "board stopped answering",
-        }
-        .into())
+            Phase::Hello => CloseReason::NoAnswer,
+            Phase::Entering(_) => CloseReason::Busy,
+            _ => CloseReason::BoardStopped,
+        })
     }
 
-    fn receive(&mut self, msg: ToHost<'_>) -> Result<Option<Event>, String> {
+    fn receive(&mut self, msg: ToHost<'_>) -> Result<Option<Event>, CloseReason> {
         match (&self.phase, msg) {
             (
                 Phase::Hello,
@@ -292,14 +331,17 @@ fn exchange<F: Fn(Event)>(
     incoming: &Receiver<Request>,
     polls: &Receiver<(Instant, Topic)>,
     send: &F,
-) -> Result<(), String> {
-    let mut port = Serial::open(path).map_err(|e| format!("can't open {path}: {e}"))?;
+) -> Result<(), CloseReason> {
+    let mut port = Serial::open(path).map_err(|e| CloseReason::CantOpen {
+        path: path.into(),
+        error: e.to_string(),
+    })?;
     let mut connection = Connection {
         phase: Phase::Hello,
         answered: Instant::now(),
     };
     let mut asked: Option<Instant> = None;
-    let lost = |e| format!("lost the board: {e}");
+    let lost = |e: io::Error| CloseReason::Lost(e.to_string());
 
     while let Ok(request) = latest(incoming, send) {
         connection.check_timeout()?;
@@ -333,12 +375,9 @@ fn exchange<F: Fn(Event)>(
     port.send(&ToFc::Reboot).map_err(lost)
 }
 
-fn check_version(msgv: u8) -> Result<(), String> {
+fn check_version(msgv: u8) -> Result<(), CloseReason> {
     if msgv != protocol::VERSION {
-        return Err(format!(
-            "board speaks protocol version {msgv}, this app needs {}. update the older one",
-            protocol::VERSION
-        ));
+        return Err(CloseReason::WrongVersion(msgv));
     }
     Ok(())
 }
@@ -356,7 +395,23 @@ mod tests {
     #[test]
     fn missing_port_closes_with_a_reason() {
         let link = link::run("/dev/not-a-port".into(), || {});
-        assert!(matches!(next(&link), Event::Closed(reason) if reason.contains("not-a-port")));
+        assert!(
+            matches!(next(&link), Event::Closed(CloseReason::CantOpen { path, .. }) if path == "/dev/not-a-port")
+        );
+    }
+
+    #[test]
+    fn close_messages_fill_in_the_details() {
+        let reason = CloseReason::CantOpen {
+            path: "/dev/x".into(),
+            error: "denied".into(),
+        };
+        assert_eq!(reason.message(), "can't open /dev/x: denied");
+        let message = CloseReason::WrongVersion(99).message();
+        assert!(
+            message.contains("99") && !message.contains('{'),
+            "{message}"
+        );
     }
 
     #[test]
@@ -707,9 +762,10 @@ mod tests {
         fn notices_a_frozen_board() {
             let (mut board, _app, link) = fake_board();
             connect(&mut board, &link);
-            assert!(
-                matches!(super::next(&link), Event::Closed(reason) if reason.contains("stopped"))
-            );
+            assert!(matches!(
+                super::next(&link),
+                Event::Closed(CloseReason::BoardStopped)
+            ));
         }
 
         #[test]
@@ -719,17 +775,19 @@ mod tests {
             answer(&mut board, HELLO);
             wait_for(&mut board, ToFc::Config);
             answer(&mut board, ToHost::Busy);
-            assert!(
-                matches!(super::next(&link), Event::Closed(reason) if reason.contains("disarm"))
-            );
+            assert!(matches!(
+                super::next(&link),
+                Event::Closed(CloseReason::Busy)
+            ));
         }
 
         #[test]
         fn gives_up_without_an_answer() {
             let (_board, _app, link) = fake_board();
-            assert!(
-                matches!(super::next(&link), Event::Closed(reason) if reason.contains("no answer"))
-            );
+            assert!(matches!(
+                super::next(&link),
+                Event::Closed(CloseReason::NoAnswer)
+            ));
         }
     }
 }

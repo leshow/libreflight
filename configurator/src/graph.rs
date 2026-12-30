@@ -1,5 +1,6 @@
 //! bounded desktop history, with gaps for missed samples
 
+use crate::text::text;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui};
 use std::{
     collections::VecDeque,
@@ -147,7 +148,7 @@ impl<const N: usize> Graph<N> {
         {
             painter.vline(x(age), area.y_range(), Stroke::new(1., dim));
             response.on_hover_ui_at_pointer(|ui| {
-                ui.label(format!("{age:.2} s ago"));
+                ui.label(text().ago.replace("{age}", &format!("{age:.2}")));
                 for (((name, color), v), on) in axes.into_iter().zip(values).zip(self.visible) {
                     if on {
                         ui.colored_label(color, format!("{name} {v:.3}"));

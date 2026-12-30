@@ -1,15 +1,21 @@
-use crate::{link::Board, theme};
+use crate::{link::Board, text::text, theme};
 use eframe::egui::{Grid, Ui};
 
 pub fn show(ui: &mut Ui, board: &Board, port: &str) {
-    ui.heading("Setup");
+    ui.heading(text().setup);
     ui.horizontal_wrapped(|ui| {
-        theme::card(ui, "Board", |ui| {
-            rows(ui, &[("Name", &board.name), ("Firmware", &board.firmware)]);
+        theme::card(ui, text().board, |ui| {
+            rows(
+                ui,
+                &[
+                    (text().name, &board.name),
+                    (text().firmware, &board.firmware),
+                ],
+            );
         });
-        theme::card(ui, "Connection", |ui| {
+        theme::card(ui, text().connection, |ui| {
             let version = protocol::VERSION.to_string();
-            rows(ui, &[("Port", port), ("Protocol", &version)]);
+            rows(ui, &[(text().port, port), (text().protocol, &version)]);
         });
     });
 }

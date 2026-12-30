@@ -6,6 +6,7 @@ use super::sensors;
 use crate::{
     link::{Board, Link},
     telemetry::Playback,
+    text::text,
     theme,
 };
 use eframe::egui::{self, Grid, ScrollArea, Ui};
@@ -77,8 +78,8 @@ impl Orientation {
         let rx = latest.and_then(|sample| sample.receiver(now));
 
         ui.horizontal(|ui| {
-            ui.heading("Setup");
-            ui.weak("USB config / 25 Hz");
+            ui.heading(text().setup);
+            ui.weak(text().setup_rate);
         });
         ui.add_space(6.);
         ScrollArea::vertical().show(ui, |ui| {
@@ -91,8 +92,12 @@ impl Orientation {
                 ui.vertical(|ui| {
                     board_info(ui, board, imu, rx);
                     ui.add_space(5.);
-                    theme::card(ui, "Arming checks", |ui| checks(ui, rx));
-                    ui.weak(format!("Protocol v{}   {port}", protocol::VERSION));
+                    theme::card(ui, text().arming_checks, |ui| checks(ui, rx));
+                    ui.weak(format!(
+                        "{} v{}   {port}",
+                        text().protocol,
+                        protocol::VERSION
+                    ));
                 });
             });
         });
@@ -105,11 +110,11 @@ impl Orientation {
             _ => None,
         };
         ui.horizontal(|ui| {
-            ui.label(theme::bold("Orientation").color(palette.accent));
+            ui.label(theme::bold(text().orientation).color(palette.accent));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(attitude.is_some(), egui::Button::new("Zero yaw"))
-                    .on_hover_text("Set the preview heading only")
+                    .add_enabled(attitude.is_some(), egui::Button::new(text().zero_yaw))
+                    .on_hover_text(text().zero_yaw_hint)
                     .clicked()
                     && let Some(q) = attitude
                 {
@@ -124,7 +129,7 @@ impl Orientation {
             ui.add_space(35.);
             ui.vertical_centered(|ui| {
                 ui.colored_label(palette.connecting, sensors::status(imu));
-                ui.weak("Motor setup is still available");
+                ui.weak(text().motors_still_work);
             });
             ui.add_space(35.);
             return;
@@ -133,9 +138,9 @@ impl Orientation {
         quad::show(ui, display);
         let (roll, pitch, yaw) = display.euler_angles();
         ui.columns_const(|[left, middle, right]| {
-            angle(left, "Roll", roll, palette.roll);
-            angle(middle, "Pitch", pitch, palette.pitch);
-            angle(right, "Relative yaw", yaw, palette.yaw);
+            angle(left, text().roll, roll, palette.roll);
+            angle(middle, text().pitch, pitch, palette.pitch);
+            angle(right, text().relative_yaw, yaw, palette.yaw);
         });
     }
 }
@@ -153,19 +158,19 @@ fn angle(ui: &mut Ui, label: &str, radians: f32, color: egui::Color32) {
 }
 
 fn board_info(ui: &mut Ui, board: &Board, imu: Option<Imu>, rx: Option<(ArmInputs, u64)>) {
-    theme::card(ui, "Board", |ui| {
+    theme::card(ui, text().board, |ui| {
         let receiver = match rx {
             Some((_, age)) if age < RX_TIMEOUT_MS => "CRSF",
-            Some(_) => "Signal lost",
-            None => "No frames",
+            Some(_) => text().signal_lost,
+            None => text().no_frames,
         };
         Grid::new("board").spacing([14., 10.]).show(ui, |ui| {
             for (k, v) in [
-                ("Target", board.name.as_str()),
-                ("Firmware", board.firmware.as_str()),
-                ("IMU", sensors::status(imu)),
-                ("Receiver", receiver),
-                ("Motor output", "DShot300"),
+                (text().target, board.name.as_str()),
+                (text().firmware, board.firmware.as_str()),
+                (text().imu, sensors::status(imu)),
+                (text().receiver, receiver),
+                (text().motor_output, "DShot300"),
             ] {
                 ui.weak(k);
                 ui.label(v);
@@ -180,24 +185,30 @@ fn checks(ui: &mut Ui, rx: Option<(ArmInputs, u64)>) {
         .filter(|(_, age)| *age < RX_TIMEOUT_MS)
         .map(|(frame, _)| frame);
     Grid::new("checks").spacing([14., 10.]).show(ui, |ui| {
-        ui.weak("USB config");
-        ui.colored_label(theme::current(ui).connecting, "Arming locked");
+        ui.weak(text().usb_config);
+        ui.colored_label(theme::current(ui).connecting, text().arming_locked);
         ui.end_row();
         for (label, value) in [
             (
-                "Arm switch",
-                live.map(|f| if f.arm_switch { "On" } else { "Off" }),
+                text().arm_switch,
+                live.map(|f| if f.arm_switch { text().on } else { text().off }),
             ),
             (
-                "Throttle",
-                live.map(|f| if f.low_throttle { "Low" } else { "High" }),
+                text().throttle,
+                live.map(|f| {
+                    if f.low_throttle {
+                        text().low
+                    } else {
+                        text().high
+                    }
+                }),
             ),
         ] {
             ui.weak(label);
             ui.label(value.unwrap_or("--"));
             ui.end_row();
         }
-        ui.weak("Last RC frame");
+        ui.weak(text().last_rc_frame);
         ui.label(rx.map_or_else(|| "--".into(), |(_, age)| format!("{age} ms")));
         ui.end_row();
     });
