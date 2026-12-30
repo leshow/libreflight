@@ -1,21 +1,18 @@
 use crate::{
     CtrlRx,
     config::{self, WantedRx},
+    imu,
     motors::{Flight, Motors},
 };
 use defmt::{debug, error, info, warn};
 use embassy_rp::gpio::Input;
-use embassy_time::{Duration, Instant};
+use embassy_time::{Duration, Instant, Timer};
 
 use {defmt_rtt as _, panic_probe as _};
 
 use flight_core::{
     arming::{ArmGate, ArmInput, MIN_THROTTLE},
-    flight::{
-        fusion::RAD_TO_DEG,
-        pid::Pid,
-        sensors::{AttitudeEstimator, ImuRead},
-    },
+    flight::{fusion::RAD_TO_DEG, pid::Pid, sensors::AttitudeEstimator},
 };
 
 mod vals {
@@ -104,12 +101,12 @@ mod util {
 
 /// Flies the quad, returns when the app asks for config mode while disarmed
 pub async fn run<'a, D>(
-    mut sensor: crate::imu::Calibrated<D>,
+    mut sensor: imu::Calibrated<D>,
     motors: &mut Motors<'a, Flight>,
     mut int1: Input<'static>,
     mut rx: CtrlRx<'a>,
     wanted: &mut WantedRx<'a>,
-) -> (crate::imu::Calibrated<D>, Input<'static>)
+) -> (imu::Calibrated<D>, Input<'static>)
 where
     D: embedded_hal_async::spi::SpiDevice,
     D::Error: defmt::Format,
@@ -148,17 +145,10 @@ where
     let mut last_armed = false;
     let mut last_refused = false;
 
-    loop {
-        int1.wait_for_high().await;
-
-        let (accel, gyro) = match sensor.read().await {
-            Ok(sample) => sample,
-            Err(e) => {
-                error!("ICM42688 read_sample failed: {}", e);
-                continue;
-            }
-        };
-
+    while let Some((accel, gyro)) = sensor
+        .next_sample(&mut int1, last + imu::READ_TIMEOUT)
+        .await
+    {
         let now = Instant::now();
         let dt = now.duration_since(last).as_micros() as f32 / 1_000_000.0;
         last = now;
@@ -319,4 +309,13 @@ where
             );
         }
     }
+
+    // stay stopped until reboot, even if valid samples resume
+    motors.turn_off().await;
+    error!("imu fault, flight disabled until reboot");
+    while !config::wanted(wanted) {
+        Timer::after_millis(1).await;
+        motors.turn_off().await;
+    }
+    (sensor, int1)
 }

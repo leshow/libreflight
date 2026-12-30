@@ -130,8 +130,9 @@ where
     while !config::wanted(&mut wanted) {
         match state {
             imu::State::Ready(mut sensor) => {
-                if let Err(e) = sensor.reset_fifo().await {
-                    error!("ICM42688 reset_fifo failed: {}", e);
+                let reset = embassy_time::with_timeout(imu::READ_TIMEOUT, sensor.reset_fifo());
+                if !matches!(reset.await, Ok(Ok(()))) {
+                    error!("ICM42688 fifo reset failed or timed out");
                     state = imu::State::Missing;
                     continue;
                 }

@@ -1,7 +1,7 @@
 //! config mode only, usb asks for samples and reads the latest reply
 
 use crate::{
-    imu::{Calibrated, State},
+    imu::{self, Calibrated, State},
     usb::{IMU, IMU_REQUEST},
 };
 use embassy_rp::gpio::Input;
@@ -9,13 +9,12 @@ use embassy_time::{Duration, Instant, Timer};
 use embedded_hal_async::spi::SpiDevice;
 use flight_core::flight::{
     fusion::RAD_TO_DEG,
-    sensors::{AttitudeEstimator, ImuRead, ONE_G},
+    sensors::{AttitudeEstimator, ONE_G},
 };
 use nalgebra::{UnitQuaternion, Vector3};
 use protocol::{Imu, ImuSample};
 
 const IDLE: Duration = Duration::from_millis(150);
-const READ_TIMEOUT: Duration = Duration::from_millis(20);
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(10);
 
 fn publish(data: Imu) {
@@ -66,21 +65,22 @@ where
     D::Error: defmt::Format,
 {
     // discard samples from while the tab was closed
-    sensor.reset_fifo().await.map_err(|_| SensorFault)?;
+    if !matches!(
+        embassy_time::with_timeout(imu::READ_TIMEOUT, sensor.reset_fifo()).await,
+        Ok(Ok(()))
+    ) {
+        return Err(SensorFault);
+    }
     let mut estimator = AttitudeEstimator::default();
     let bias_mdps = scaled(sensor.bias().offset(), RAD_TO_DEG * 1000.);
     let mut last_sample = Instant::now();
     let mut last_publish = None;
 
     while last_request.elapsed() < IDLE {
-        // bound the wait for both the interrupt and the spi read
-        let read = async {
-            int1.wait_for_high().await;
-            sensor.read().await
-        };
-        let Ok(Ok((accel, gyro))) = embassy_time::with_timeout(READ_TIMEOUT, read).await else {
-            return Err(SensorFault);
-        };
+        let (accel, gyro) = sensor
+            .next_sample(int1, last_sample + imu::READ_TIMEOUT)
+            .await
+            .ok_or(SensorFault)?;
 
         // feed every sample to the same estimator flight uses
         let now = Instant::now();

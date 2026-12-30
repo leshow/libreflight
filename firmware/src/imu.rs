@@ -1,12 +1,15 @@
 use defmt::info;
 use embassy_rp::gpio::Input;
 use embassy_rp::spi::Config as SpiConfig;
-use embassy_time::{Delay, Duration, Timer};
+use embassy_time::{Delay, Duration, Instant, Timer};
 use embedded_hal_async::spi::SpiDevice;
 use icm426xx::{Config, ICM42688, OutputDataRate};
 use nalgebra::Vector3;
 
 use flight_core::flight::sensors::{CALIBRATION_SAMPLES, GyroBias, GyroCalibration, ImuRead};
+
+// about 20 samples at 1 khz
+pub const READ_TIMEOUT: Duration = Duration::from_millis(20);
 
 /// spi settings for the ICM42688
 pub fn spi_config() -> SpiConfig {
@@ -86,6 +89,28 @@ impl<I: SpiDevice> Calibrated<I>
 where
     I::Error: defmt::Format,
 {
+    // keep a single deadline across the interrupt, spi transfer and retries
+    pub async fn next_sample(
+        &mut self,
+        int1: &mut Input<'_>,
+        deadline: Instant,
+    ) -> Option<(Vector3<f32>, Vector3<f32>)> {
+        while Instant::now() < deadline {
+            let read = async {
+                int1.wait_for_high().await;
+                self.read().await
+            };
+            match embassy_time::with_deadline(deadline, read).await {
+                // a late read can win the race with the timer
+                Ok(Ok(sample)) if Instant::now() < deadline => return Some(sample),
+                Ok(Err(icm426xx::Error::Bus(_))) => continue,
+                // fifo overflow means the samples are already stale
+                _ => break,
+            }
+        }
+        None
+    }
+
     pub fn bias(&self) -> GyroBias {
         self.bias
     }

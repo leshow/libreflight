@@ -143,6 +143,11 @@ steady turn can still be learned as bias. Yaw remains relative.
 
 The arm switch has to be seen off once after boot, and the throttle has to be low. Losing the radio for 500ms disarms, and the throttle has to be low again to re-arm.
 
+If the IMU FIFO overflows or a valid sample fails to arrive within 20 ms,
+flight stops sending throttle and repeats the DShot motor stop command.
+Recovering the IMU alone cannot restart the motors. Configuration mode
+remains available. Reboot before attempting to fly again.
+
 ## Building
 
 Use stable Rust and initialize the DShot submodule from the repository
