@@ -2,30 +2,25 @@ use crate::flight::filters;
 
 /// rate pid with damping on measured motion
 pub struct Pid {
-    /// proportional gain — how hard to push per unit of current error
     kp: f32,
-    /// integral gain — how hard to push per unit of accumulated error
     ki: f32,
-    /// damping gain on measured angular acceleration
     kd: f32,
-    /// running sum of error×dt, clamped to ±integral_limit
-    integral: f32,
+    // both in normalized mixer units
+    i_term: f32,
+    i_limit: f32,
     prev_rate: Option<f32>,
-    /// anti-windup clamp — keeps integral from growing unbounded
-    integral_limit: f32,
-    /// low-pass filter state for the derivative term - see RATE_LPF_HZ
     d_filter: f32,
 }
 
 impl Pid {
-    pub const fn new(kp: f32, ki: f32, kd: f32, integral_limit: f32) -> Self {
+    pub const fn new(kp: f32, ki: f32, kd: f32, i_limit: f32) -> Self {
         Self {
             kp,
             ki,
             kd,
-            integral: 0.0,
+            i_term: 0.0,
             prev_rate: None,
-            integral_limit,
+            i_limit,
             d_filter: 0.0,
         }
     }
@@ -37,22 +32,20 @@ impl Pid {
             self.reset();
             return self.kp * error;
         }
-        // true integrator - integral_limit is the only bound. no leak: a leaky integrator has
-        // finite dc gain so it can't drive steady-state error to zero, which is the whole point
-        // of the i term. betaflight does the same (bounded iterm, no decay)
-        self.integral =
-            (self.integral + error * dt).clamp(-self.integral_limit, self.integral_limit);
+        // clamp the correction itself so changing ki only changes how fast it builds
+        self.i_term = (self.i_term + self.ki * error * dt).clamp(-self.i_limit, self.i_limit);
+
         // moving the stick alone must not kick d
         let previous = self.prev_rate.replace(rate).unwrap_or(rate);
         let derivative = (previous - rate) / dt;
         self.d_filter +=
             filters::lpf_alpha(filters::RATE_LPF_HZ, dt) * (derivative - self.d_filter);
 
-        self.kp * error + self.ki * self.integral + self.kd * self.d_filter
+        self.kp * error + self.i_term + self.kd * self.d_filter
     }
 
     pub fn reset(&mut self) {
-        self.integral = 0.0;
+        self.i_term = 0.0;
         self.d_filter = 0.0;
         self.prev_rate = None;
     }
@@ -90,5 +83,26 @@ mod tests {
             assert_eq!(pid.update(2.0, 1.0, dt), 1.0);
             assert_eq!(pid.update(3.0, 3.0, DT), 0.0);
         }
+    }
+
+    #[test]
+    fn i_limit_is_independent_of_gain_and_unwinds_immediately() {
+        for ki in [0.25, 1.0, 2.0] {
+            let mut pid = Pid::new(0.0, ki, 0.0, 0.3);
+            for sign in [1.0, -1.0] {
+                assert_eq!(pid.update(10.0 * sign, 0.0, 0.5), sign * 0.3);
+                let next = pid.update(-sign, 0.0, DT);
+                assert!((next - sign * (0.3 - ki * DT)).abs() < 1e-6);
+            }
+            pid.reset();
+            assert_eq!(pid.update(0.0, 0.0, DT), 0.0);
+        }
+    }
+
+    #[test]
+    fn zero_ki_never_builds_a_correction() {
+        let mut pid = Pid::new(0.0, 0.0, 0.0, 0.3);
+        assert_eq!(pid.update(100.0, 0.0, 0.5), 0.0);
+        assert_eq!(pid.update(0.0, 0.0, DT), 0.0);
     }
 }

@@ -28,7 +28,6 @@ mod vals {
     pub const ANGLE_P_YAW: f32 = 0.0;
 
     // inner loop gains, all untuned. tune P first, then D, then I.
-    // INTEGRAL_LIMIT does nothing on an axis while its Ki is 0
     pub const RATE_KP_ROLL_PITCH: f32 = 0.08;
     pub const RATE_KI_ROLL_PITCH: f32 = 0.0; // off until P and D are tuned
     pub const RATE_KD_ROLL_PITCH: f32 = 0.001; // was 0.001
@@ -37,7 +36,9 @@ mod vals {
     pub const RATE_KI_YAW: f32 = 0.06; // was 0.05
     pub const RATE_KD_YAW: f32 = 0.0; // was 0.001
 
-    pub const INTEGRAL_LIMIT: f32 = 0.3;
+    // max correction per axis, preserve the old yaw limit of 0.06 * 0.3
+    pub const I_LIMIT_ROLL_PITCH: f32 = 0.3;
+    pub const I_LIMIT_YAW: f32 = 0.018;
 
     // outer loop angle error deadband - a resting tilt under this is mounting tolerance subtracts the band rather than clamping to it, so there's
     // no discontinuity in commanded rate right at the edge. roll/pitch only: yaw has its
@@ -124,19 +125,19 @@ where
         vals::RATE_KP_ROLL_PITCH,
         vals::RATE_KI_ROLL_PITCH,
         vals::RATE_KD_ROLL_PITCH,
-        vals::INTEGRAL_LIMIT,
+        vals::I_LIMIT_ROLL_PITCH,
     );
     let mut pitch_pid = Pid::new(
         vals::RATE_KP_ROLL_PITCH,
         vals::RATE_KI_ROLL_PITCH,
         vals::RATE_KD_ROLL_PITCH,
-        vals::INTEGRAL_LIMIT,
+        vals::I_LIMIT_ROLL_PITCH,
     );
     let mut yaw_pid = Pid::new(
         vals::RATE_KP_YAW,
         vals::RATE_KI_YAW,
         vals::RATE_KD_YAW,
-        vals::INTEGRAL_LIMIT,
+        vals::I_LIMIT_YAW,
     );
 
     let mut target_yaw: f32 = 0.0;
