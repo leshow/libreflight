@@ -13,9 +13,11 @@ use {defmt_rtt as _, panic_probe as _};
 use flight_core::{
     arming::{ArmGate, ArmInput, MIN_THROTTLE},
     flight::{
+        FlightMode,
         filters::{GYRO_LPF_HZ, Lpf3},
         fusion::RAD_TO_DEG,
         pid::{Integral, Level, Pid},
+        rates,
         sensors::AttitudeEstimator,
     },
 };
@@ -60,7 +62,7 @@ pub async fn run<'a, D>(
     mut int1: Input<'static>,
     mut rx: CtrlRx<'a>,
     wanted: &mut WantedRx<'a>,
-    tuning: protocol::Tuning,
+    (tuning, rates): (protocol::Tuning, protocol::Rates),
 ) -> (imu::Calibrated<D>, Input<'static>)
 where
     D: embedded_hal_async::spi::SpiDevice,
@@ -76,6 +78,10 @@ where
     let mut accel_rejects: u32 = 0;
 
     // convert validated settings once before reading the first sample
+    let roll_curve = rates::Curve::from(rates.roll);
+    let pitch_curve = rates::Curve::from(rates.pitch);
+    // the saved limit cannot raise a lower firmware cap
+    let throttle_scale = f32::from(rates.throttle_limit(crate::THROTTLE_CAP)) / 100.0;
     let level = Level::from(tuning);
     let mut roll_pid = Pid::from(tuning.roll);
     let mut pitch_pid = Pid::from(tuning.pitch);
@@ -166,10 +172,27 @@ where
             continue;
         }
 
-        // roll and pitch level against gravity, yaw commands a rate directly
-        let roll_rate_sp = level.rate(ctrl.roll, actual_roll);
-        let pitch_rate_sp = level.rate(ctrl.pitch, actual_pitch);
+        // read sb every tick so switching modes keeps the same running pids
+        let mode = FlightMode::from_aux2(ctrl.sb.into());
+        // outer PID loop (really just a P loop right now)
+        let (roll_rate_sp, pitch_rate_sp) = match mode {
+            FlightMode::Angle => {
+                let roll_rate_sp = level.rate(ctrl.roll, actual_roll);
+                let pitch_rate_sp = level.rate(ctrl.pitch, actual_pitch);
+                (roll_rate_sp, pitch_rate_sp)
+            }
+            // acro skips leveling and sends target rates to the same inner pids
+            FlightMode::Acro => {
+                // map roll stick to rad/s without using the current bank angle
+                let roll_rate_sp = roll_curve.rate(ctrl.roll);
+                // pitch uses the same curve and ignores the current tilt
+                let pitch_rate_sp = pitch_curve.rate(ctrl.pitch);
+                // keep the same axis order as angle mode
+                (roll_rate_sp, pitch_rate_sp)
+            }
+        };
 
+        // yaw always uses rate control
         // TODO: add optional magnetometer-assisted heading hold, keep yaw rate control as the default
         // ignore stick noise near center and cap full stick at 180 deg/s
         const YAW_DEADBAND: f32 = 0.1;
@@ -181,17 +204,21 @@ where
         };
 
         // keep p and d active on throttle cuts without winding up on the ground
+        // prevents integral windup at low throttle
         let integral = if ctrl.throttle < MIN_THROTTLE {
             Integral::Reset
         } else {
             Integral::Accumulate
         };
+
+        // inner PID loop
         let roll_torque = roll_pid.update(roll_rate_sp, gyro.x, dt, integral);
         let pitch_torque = pitch_pid.update(pitch_rate_sp, gyro.y, dt, integral);
         let yaw_torque = motors.yaw(yaw_pid.update(yaw_rate_sp, gyro.z, dt, integral));
 
-        // THROTTLE_CAP applied to the commanded throttle here, before mixing like betaflight's scale
-        let capped_throttle = ctrl.throttle * (crate::THROTTLE_CAP as f32 / 100.0);
+        // scale pilot throttle only, leaving room for stabilization
+        let capped_throttle = ctrl.throttle * throttle_scale;
+        // motor mixer
         let (fl, fr, rl, rr) =
             flight_core::mixer::mix_motors(capped_throttle, roll_torque, pitch_torque, yaw_torque);
         let duty = motors.set_motors(fl, fr, rl, rr).await;

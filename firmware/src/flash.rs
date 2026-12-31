@@ -1,4 +1,4 @@
-//! save board settings without erasing the last good copy
+//! alternate between the two reserved settings sectors
 
 use embassy_rp::{
     Peri,
@@ -7,7 +7,7 @@ use embassy_rp::{
 };
 
 use flight_core::flash::{RECORD_SIZE, Record, Target};
-use protocol::{Layout, Tuning};
+use protocol::{Layout, Rates, Tuning};
 
 const SIZE: usize = 2 * 1024 * 1024;
 const FIRST: u32 = (SIZE - 2 * ERASE_SIZE) as u32;
@@ -17,7 +17,7 @@ pub struct Flash {
     driver: Driver<'static, FLASH, Blocking, SIZE>,
     target: Target,
     current: Record,
-    next: u32,
+    next: Option<u32>,
 }
 
 impl Flash {
@@ -30,11 +30,15 @@ impl Flash {
     }
 
     fn open(flash: Peri<'static, FLASH>, target: Target) -> Self {
+        let can_save = match target {
+            Target::MiniZero => cfg!(feature = "mini_flash_2m"),
+            Target::LibreFc => true,
+        };
         let mut store = Self {
             driver: Driver::new_blocking(flash),
             target,
             current: Record::defaults(target),
-            next: FIRST,
+            next: can_save.then_some(FIRST),
         };
         if store.can_save() {
             for (offset, other) in [(FIRST, SECOND), (SECOND, FIRST)] {
@@ -42,7 +46,7 @@ impl Flash {
                     && record.generation > store.current.generation
                 {
                     store.current = record;
-                    store.next = other;
+                    store.next = Some(other);
                 }
             }
         }
@@ -61,11 +65,19 @@ impl Flash {
         self.current.tuning
     }
 
+    pub(crate) fn rates(&self) -> Rates {
+        self.current.rates
+    }
+
+    pub(crate) fn save_rates(&mut self, rates: Rates) -> bool {
+        self.write(Record {
+            rates,
+            ..self.current
+        })
+    }
+
     pub(crate) fn can_save(&self) -> bool {
-        match self.target {
-            Target::MiniZero => cfg!(feature = "mini_flash_2m"),
-            Target::LibreFc => true,
-        }
+        self.next.is_some()
     }
 
     fn read(&mut self, offset: u32) -> Option<Record> {
@@ -88,10 +100,45 @@ impl Flash {
         })
     }
 
-    fn write(&mut self, mut record: Record) -> bool {
-        if !self.can_save() {
+    fn other_sector(offset: u32) -> u32 {
+        if offset == FIRST { SECOND } else { FIRST }
+    }
+
+    fn erase_verified(&mut self, start: u32) -> bool {
+        let end = start + ERASE_SIZE as u32;
+        if self.driver.blocking_erase(start, end).is_err() {
             return false;
         }
+        // check the whole sector without putting 4 kib on the stack
+        let mut chunk = [0; RECORD_SIZE];
+        for offset in (start..end).step_by(RECORD_SIZE) {
+            if self.driver.blocking_read(offset, &mut chunk).is_err()
+                || chunk != [0xff; RECORD_SIZE]
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn erase_settings(&mut self) -> bool {
+        // keep writes locked until reboot if we can't verify the erase
+        let Some(older) = self.next.take() else {
+            return false;
+        };
+        // erase the older copy first so an interruption cannot roll settings back
+        if !self.erase_verified(older) || !self.erase_verified(Self::other_sector(older)) {
+            return false;
+        }
+        self.current = Record::defaults(self.target);
+        self.next = Some(FIRST);
+        true
+    }
+
+    fn write(&mut self, mut record: Record) -> bool {
+        let Some(offset) = self.next else {
+            return false;
+        };
         if self.current == record {
             return true;
         }
@@ -103,7 +150,6 @@ impl Flash {
         let Some(bytes) = record.bytes(self.target) else {
             return false;
         };
-        let offset = self.next;
         if self
             .driver
             .blocking_erase(offset, offset + ERASE_SIZE as u32)
@@ -113,7 +159,7 @@ impl Flash {
         {
             return false;
         }
-        self.next = if offset == FIRST { SECOND } else { FIRST };
+        self.next = Some(Self::other_sector(offset));
         self.current = record;
         true
     }

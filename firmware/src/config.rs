@@ -15,10 +15,11 @@ use crate::{
     usb,
 };
 use flight_core::setup::Control;
-use protocol::{Edit, Layout, Outcome, Tuning};
+use protocol::{Edit, Layout, Outcome, Rates, Tuning};
 
+pub(crate) static RATES: Watch<CriticalSectionRawMutex, Rates, 0> = Watch::new();
 pub(crate) static TUNING: Watch<CriticalSectionRawMutex, Tuning, 0> = Watch::new();
-pub(crate) static LAYOUT: Watch<CriticalSectionRawMutex, (Layout, bool), 0> = Watch::new();
+pub(crate) static LAYOUT: Watch<CriticalSectionRawMutex, Layout, 0> = Watch::new();
 
 /// the app asks every 100ms, so this long without a word means it's gone
 const APP_TIMEOUT: Duration = Duration::from_secs(1);
@@ -43,6 +44,12 @@ pub(crate) fn wanted(rx: &mut WantedRx) -> bool {
         .is_some_and(|(mode, at)| mode == Mode::Config && at.elapsed() < APP_TIMEOUT)
 }
 
+fn publish_settings(flash: &Flash) {
+    LAYOUT.sender().send(flash.layout());
+    TUNING.sender().send(flash.tuning());
+    RATES.sender().send(flash.rates());
+}
+
 pub(crate) async fn run(
     mut motors: Motors<'_, Config>,
     mut rx: WantedRx<'_>,
@@ -52,8 +59,7 @@ pub(crate) async fn run(
     info!("config mode");
     let mut motor_test = Control::default();
     usb::SPIN.reset();
-    LAYOUT.sender().send((motors.layout(), flash.can_save()));
-    TUNING.sender().send(flash.tuning());
+    publish_settings(&flash);
     MODE.sender().send(Mode::Config);
 
     while wanted(&mut rx) {
@@ -80,9 +86,18 @@ pub(crate) async fn run(
                         motors.save_direction(pad).await;
                         Outcome::SentToEsc
                     }
+                    Edit::EraseSettings if !flash.can_save() => Outcome::Rejected,
+                    Edit::EraseSettings => {
+                        if flash.erase_settings() {
+                            publish_settings(&flash);
+                            Outcome::SettingsErased
+                        } else {
+                            Outcome::StorageError
+                        }
+                    }
                     Edit::SaveLayout(layout) if layout.valid() => {
                         if flash.save(layout) {
-                            LAYOUT.sender().send((layout, flash.can_save()));
+                            LAYOUT.sender().send(layout);
                             Outcome::LayoutSaved
                         } else {
                             Outcome::StorageError
@@ -96,7 +111,17 @@ pub(crate) async fn run(
                             Outcome::StorageError
                         }
                     }
-                    Edit::SaveLayout(_) | Edit::SaveTuning(_) => Outcome::Rejected,
+                    Edit::SaveRates(rates) if rates.valid() => {
+                        if flash.save_rates(rates) {
+                            RATES.sender().send(rates);
+                            Outcome::RatesSaved
+                        } else {
+                            Outcome::StorageError
+                        }
+                    }
+                    Edit::SaveLayout(_) | Edit::SaveTuning(_) | Edit::SaveRates(_) => {
+                        Outcome::Rejected
+                    }
                 }
             };
             usb::RESULT.signal(result);

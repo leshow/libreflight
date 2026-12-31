@@ -100,6 +100,7 @@ where
     // radio is the chattiest task here (~250 frames/sec), running it on core1 keeps its uart/dma
     // work off the core running the 1kHz control loop. usb goes there for the same reason
     let (radio, usb, name) = (board.radio, board.usb, board.name);
+    let can_save = flash.can_save();
     multicore::spawn_core1(
         board.core1,
         // SAFETY: we own CORE1, there is only one of it, so this runs once and nothing else
@@ -109,7 +110,7 @@ where
             let ex = EX1.init(Executor::new());
             ex.run(|spawner| {
                 spawner.spawn(radio::run(radio()).expect("failed to run radio"));
-                spawner.spawn(usb::run(usb(), name).expect("failed to run usb"));
+                spawner.spawn(usb::run(usb(), name, can_save).expect("failed to run usb"));
             });
         },
     );
@@ -136,8 +137,15 @@ where
                     state = imu::State::Missing;
                     continue;
                 }
-                (sensor, int1) =
-                    flight::run(sensor, &mut motors, int1, rx, &mut wanted, flash.tuning()).await;
+                (sensor, int1) = flight::run(
+                    sensor,
+                    &mut motors,
+                    int1,
+                    rx,
+                    &mut wanted,
+                    (flash.tuning(), flash.rates()),
+                )
+                .await;
                 state = imu::State::Ready(sensor);
                 break;
             }

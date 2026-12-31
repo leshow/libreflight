@@ -1,8 +1,10 @@
 //! connected views, enabled as the board announces them
 
+mod editor;
 pub mod motors;
 mod orientation;
 mod pid;
+mod rates;
 mod receiver;
 mod sensors;
 mod setup;
@@ -24,16 +26,19 @@ pub enum Tab {
     Receiver,
     Motors,
     Pid,
+    Rates,
 }
 
 #[derive(Default)]
 pub struct Tabs {
     selected: Tab,
+    erase: setup::Erase,
     sensors: Option<sensors::Sensors>,
     orientation: orientation::Orientation,
     receiver: Option<Receiver>,
     motors: Option<Motors>,
     pid: Option<pid::Editor>,
+    rates: Option<rates::Editor>,
 }
 
 pub fn navigation(ui: &mut Ui, tabs: Option<&Tabs>) -> Option<Tab> {
@@ -64,18 +69,29 @@ pub fn navigation(ui: &mut Ui, tabs: Option<&Tabs>) -> Option<Tab> {
             button(Tab::Pid, text::text().pid_tuning),
         )
         .on_disabled_hover_text(text::text().needs_pid);
+    let rates = ui
+        .add_enabled(
+            tabs.is_some_and(|t| t.rates.is_some()),
+            button(Tab::Rates, text::text().rates),
+        )
+        .on_disabled_hover_text(text::text().needs_rates);
     [
         (setup, Tab::Setup),
         (sensors, Tab::Sensors),
         (receiver, Tab::Receiver),
         (motors, Tab::Motors),
         (pid, Tab::Pid),
+        (rates, Tab::Rates),
     ]
     .into_iter()
     .find_map(|(response, tab)| response.clicked().then_some(tab))
 }
 
 impl Tabs {
+    pub fn erased(&self) -> bool {
+        self.erase == setup::Erase::Erased
+    }
+
     pub fn has_motors(&self) -> bool {
         self.motors.is_some()
     }
@@ -125,22 +141,30 @@ impl Tabs {
         }
     }
 
-    pub fn tuning(&mut self, tuning: protocol::Tuning, can_save: bool) {
-        self.pid
-            .get_or_insert_with(|| pid::Editor::new(tuning, can_save));
-    }
-
     pub fn reply(&mut self, reply: SettingsReply) {
         match reply {
-            SettingsReply::Layout { layout, can_save } => {
-                self.motors = Some(Motors::new(layout, can_save))
+            SettingsReply::Layout(layout) => {
+                self.motors
+                    .get_or_insert_with(|| Motors::from_saved(layout));
+            }
+            SettingsReply::Tuning(tuning) => {
+                self.pid
+                    .get_or_insert_with(|| pid::Editor::from_saved(tuning));
+            }
+            SettingsReply::Rates(rates) => {
+                self.rates
+                    .get_or_insert_with(|| rates::Editor::from_saved(rates));
             }
             SettingsReply::Edited { id, outcome } => {
+                self.erase.edited(id, outcome);
                 if let Some(motors) = &mut self.motors {
                     motors.edited(id, outcome);
                 }
                 if let Some(pid) = &mut self.pid {
                     pid.edited(id, outcome);
+                }
+                if let Some(rates) = &mut self.rates {
+                    rates.edited(id, outcome);
                 }
             }
         }
@@ -148,8 +172,22 @@ impl Tabs {
 
     pub fn show(&mut self, ui: &mut Ui, link: &Link, board: &Board, port: &str) {
         match self.selected {
-            Tab::Setup if self.sensors.is_some() => self.orientation.show(ui, link, board, port),
-            Tab::Setup => setup::show(ui, board, port),
+            Tab::Setup => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.heading(text::text().setup);
+                    if self.sensors.is_some() {
+                        ui.weak(text::text().setup_rate);
+                    }
+                    if self.has_motors() {
+                        self.erase.show(ui, link, board);
+                    }
+                });
+                if self.sensors.is_some() {
+                    self.orientation.show(ui, link, board, port);
+                } else {
+                    setup::show(ui, board, port);
+                }
+            }
             Tab::Sensors => {
                 if let Some(sensors) = &mut self.sensors {
                     sensors.show(ui, link);
@@ -162,12 +200,17 @@ impl Tabs {
             }
             Tab::Pid => {
                 if let Some(pid) = &mut self.pid {
-                    pid.show(ui, link);
+                    pid.render(ui, link, board);
+                }
+            }
+            Tab::Rates => {
+                if let Some(rates) = &mut self.rates {
+                    rates.render(ui, link, board);
                 }
             }
             Tab::Motors => {
                 if let Some(motors) = &mut self.motors {
-                    motors.show(ui, link);
+                    motors.render(ui, link, board);
                 }
             }
         }

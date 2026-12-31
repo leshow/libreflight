@@ -11,8 +11,7 @@ use serialport::{SerialPortType, UsbPortInfo};
 use crate::{
     link::{self, Board, CloseReason, Event, Link},
     tabs::{self, Tabs},
-    text::text,
-    theme,
+    text, theme,
 };
 
 /// how often to look for new ports
@@ -50,6 +49,7 @@ impl Port {
 enum State {
     #[default]
     Disconnected,
+    Erased,
     Connecting(Link),
     Connected(Box<Session>),
     Failed(CloseReason),
@@ -63,7 +63,7 @@ struct Session {
 
 impl State {
     fn handle(&mut self, event: Event) {
-        match (self, event) {
+        match (&mut *self, event) {
             (state, Event::Closed(reason)) => *state = Self::Failed(reason),
             (state, Event::Connected(board)) => {
                 *state = match std::mem::take(state) {
@@ -75,9 +75,12 @@ impl State {
                     state => state,
                 };
             }
-            (Self::Connected(s), Event::Settings(reply)) => s.tabs.reply(reply),
-            (Self::Connected(s), Event::Tuning { tuning, can_save }) => {
-                s.tabs.tuning(tuning, can_save)
+            (Self::Connected(s), Event::Settings(reply)) => {
+                s.tabs.reply(reply);
+                if s.tabs.erased() {
+                    // dropping the link sends stop and reboot and discards all drafts
+                    *self = Self::Erased;
+                }
             }
             (Self::Connected(s), Event::Available(topic)) => s.tabs.available(topic),
             (Self::Connected(s), Event::Sample(at, data)) => s.tabs.sample(at, data),
@@ -89,7 +92,7 @@ impl State {
         match self {
             Self::Connecting(link) => Some(link),
             Self::Connected(session) => Some(&session.link),
-            Self::Disconnected | Self::Failed(_) => None,
+            Self::Disconnected | Self::Erased | Self::Failed(_) => None,
         }
     }
 }
@@ -177,13 +180,15 @@ impl App {
 
     /// color and text for the current state
     fn status(&self, ui: &Ui) -> (Color32, String) {
+        let t = text::text();
         let palette = theme::current(ui);
         match &self.state {
-            State::Disconnected => (ui.visuals().weak_text_color(), text().disconnected.into()),
-            State::Connecting(_) => (palette.connecting, text().connecting.into()),
+            State::Erased => (palette.connected, t.erased.into()),
+            State::Disconnected => (ui.visuals().weak_text_color(), t.disconnected.into()),
+            State::Connecting(_) => (palette.connecting, t.connecting.into()),
             State::Connected(session) => (
                 palette.connected,
-                format!("{} {}", text().connected_to, session.board.name),
+                format!("{} {}", t.connected_to, session.board.name),
             ),
             State::Failed(reason) => (palette.error, reason.message()),
         }
@@ -207,10 +212,11 @@ impl App {
     }
 
     fn connect_button(&mut self, ui: &mut Ui) {
+        let t = text::text();
         let palette = theme::current(ui);
         let (text, color) = match self.state.link() {
-            Some(_) => (text().disconnect, palette.disconnect_button),
-            None => (text().connect, palette.connect_button),
+            Some(_) => (t.disconnect, palette.disconnect_button),
+            None => (t.connect, palette.connect_button),
         };
         let button = Button::new(theme::bold(text).color(palette.button_text))
             .fill(color)
@@ -227,14 +233,15 @@ impl App {
     }
 
     fn port_picker(&mut self, ui: &mut Ui) {
+        let t = text::text();
         let selected = self
             .ports
             .iter()
             .find(|port| Some(&port.path) == self.selected.as_ref());
         let current = match selected {
             Some(port) => port.to_label(),
-            None if self.ports.is_empty() => text().no_boards_found.into(),
-            None => text().pick_port.into(),
+            None if self.ports.is_empty() => t.no_boards_found.into(),
+            None => t.pick_port.into(),
         };
         // can't switch while connected
         ui.add_enabled_ui(self.state.link().is_none(), |ui| {
@@ -248,7 +255,7 @@ impl App {
                     }
                 });
             // laid out right to left, so this ends up in front
-            let label = ui.weak(text().port);
+            let label = ui.weak(t.port);
             combo.response.labelled_by(label.id);
         });
     }
@@ -272,12 +279,13 @@ impl App {
     }
 
     fn content(&mut self, ui: &mut Ui) {
+        let t = text::text();
         let State::Connected(session) = &mut self.state else {
             ui.vertical_centered(|ui| {
                 // a third of the way down
                 ui.add_space(ui.available_height() / 3.0);
-                ui.heading(text().welcome);
-                ui.weak(text().welcome_hint);
+                ui.heading(t.welcome);
+                ui.weak(t.welcome_hint);
             });
             return;
         };
@@ -293,7 +301,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::SettingsReply;
 
     #[test]
     fn sidebar_switches_themes_and_can_follow_the_system_again() {
@@ -361,14 +368,8 @@ mod tests {
     #[test]
     fn duplicate_connected_preserves_the_motor_tab() {
         let mut state = State::Connecting(link::run("/dev/not-a-port".into(), || {}));
-        let connected = Event::Connected(Board {
-            name: "mini_zero".into(),
-            firmware: "test".into(),
-        });
-        let layout = Event::Settings(SettingsReply::Layout {
-            layout: protocol::Layout::MINI,
-            can_save: false,
-        });
+        let connected = Event::Connected(Board::preview());
+        let layout = Event::Settings(link::SettingsReply::Layout(protocol::Layout::MINI));
         state.handle(layout.clone());
         assert!(matches!(state, State::Connecting(_)));
         state.handle(connected.clone());

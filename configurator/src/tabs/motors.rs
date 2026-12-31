@@ -1,6 +1,9 @@
 //! motor setup, looking down from above
 
-use crate::{link::Link, text::text, theme};
+use crate::{
+    link::{Board, Link},
+    text, theme,
+};
 use eframe::egui::{
     self, Align2, Button, Color32, FontId, Key, Painter, Pos2, Sense, Shape, Stroke, Ui, Vec2,
 };
@@ -46,21 +49,20 @@ enum Status {
 
 impl Status {
     fn message(self) -> String {
+        let t = text::text();
         match self {
             Self::Empty => "",
             Self::Testing(pad) => {
-                return text()
-                    .testing_pad
-                    .replace("{pad}", &pad.number().to_string());
+                return t.testing_pad.replace("{pad}", &pad.number().to_string());
             }
-            Self::StopSent => text().stop_sent,
-            Self::Sending => text().sending,
-            Self::Rejected => text().edit_rejected,
-            Self::WriteFailed => text().layout_write_failed,
-            Self::LayoutSaved => text().layout_saved,
-            Self::DirectionSaved => text().direction_saved,
-            Self::DirectionSent => text().direction_sent,
-            Self::Unexpected => text().unexpected_reply,
+            Self::StopSent => t.stop_sent,
+            Self::Sending => t.sending,
+            Self::Rejected => t.edit_rejected,
+            Self::WriteFailed => t.layout_write_failed,
+            Self::LayoutSaved => t.layout_saved,
+            Self::DirectionSaved => t.direction_saved,
+            Self::DirectionSent => t.direction_sent,
+            Self::Unexpected => t.unexpected_reply,
         }
         .into()
     }
@@ -68,8 +70,7 @@ impl Status {
 
 pub struct Motors {
     layout: Layout,
-    // preview-only boards have no saved layout
-    saved: Option<Layout>,
+    saved: Layout,
     selected: Pad,
     props_removed: bool,
     press: u32,
@@ -78,11 +79,11 @@ pub struct Motors {
 }
 
 impl Motors {
-    pub fn new(layout: Layout, can_save: bool) -> Self {
+    pub fn from_saved(layout: Layout) -> Self {
         let [selected, ..] = layout.pads;
         Self {
             layout,
-            saved: can_save.then_some(layout),
+            saved: layout,
             selected,
             props_removed: false,
             press: 0,
@@ -103,7 +104,7 @@ impl Motors {
             (_, Outcome::Rejected) => Status::Rejected,
             (_, Outcome::StorageError) => Status::WriteFailed,
             (Edit::SaveLayout(layout), Outcome::LayoutSaved) => {
-                self.saved = Some(layout);
+                self.saved = layout;
                 Status::LayoutSaved
             }
             (Edit::SaveDirection(_), Outcome::SentToEsc) => Status::DirectionSaved,
@@ -176,7 +177,8 @@ impl Motors {
         spin.ctx.request_repaint_after(RENEW);
     }
 
-    pub fn show(&mut self, ui: &mut Ui, link: &Link) {
+    pub fn render(&mut self, ui: &mut Ui, link: &Link, board: &Board) {
+        let t = text::text();
         let palette = theme::current(ui);
         if let Activity::Coasting(at) = self.activity {
             if at.elapsed() >= COAST {
@@ -191,12 +193,12 @@ impl Motors {
             self.stop(link);
         }
         ui.horizontal(|ui| {
-            ui.heading(text().motors);
+            ui.heading(t.motors);
             ui.weak("DShot300");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
-                        Button::new(theme::bold(text().stop_all).color(palette.button_text))
+                        Button::new(theme::bold(t.stop_all).color(palette.button_text))
                             .fill(palette.disconnect_button),
                     )
                     .clicked()
@@ -221,30 +223,29 @@ impl Motors {
                     {
                         self.selected = pad;
                     }
-                    ui.weak(text().top_view);
+                    ui.weak(t.top_view);
                 });
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.set_width(202.);
-                    ui.add_enabled_ui(!busy, |ui| self.mapping(ui, link));
+                    ui.add_enabled_ui(!busy, |ui| self.mapping(ui, link, board));
                     ui.separator();
-                    ui.checkbox(&mut self.props_removed, text().props_removed);
+                    ui.checkbox(&mut self.props_removed, t.props_removed);
                     let ready = self.props_removed
                         && !escape
                         && !matches!(self.activity, Activity::Editing { .. });
                     let spin = ui.add_enabled(
                         ready,
-                        Button::new(theme::bold(text().hold_to_spin))
-                            .min_size(egui::vec2(195., 34.)),
+                        Button::new(theme::bold(t.hold_to_spin)).min_size(egui::vec2(195., 34.)),
                     );
                     self.hold(&spin, link);
                     ui.separator();
-                    ui.label(theme::bold(text().esc_direction));
+                    ui.label(theme::bold(t.esc_direction));
                     ui.add_enabled_ui(ready && matches!(self.activity, Activity::Idle), |ui| {
                         ui.horizontal(|ui| {
                             for (label, direction) in [
-                                (text().normal, Direction::Normal),
-                                (text().reverse, Direction::Reversed),
+                                (t.normal, Direction::Normal),
+                                (t.reverse, Direction::Reversed),
                             ] {
                                 if ui.button(label).clicked() {
                                     self.edit(
@@ -257,24 +258,20 @@ impl Motors {
                                 }
                             }
                         });
-                        if ui.button(text().save_direction).clicked() {
+                        if ui.button(t.save_direction).clicked() {
                             self.edit(link, Edit::SaveDirection(self.selected));
                         }
                     });
-                    ui.weak(text().verify_by_sight);
+                    ui.weak(t.verify_by_sight);
                     ui.colored_label(palette.accent, self.status.message());
                 });
             });
         });
     }
 
-    fn mapping(&mut self, ui: &mut Ui, link: &Link) {
-        let names = [
-            text().front_left,
-            text().front_right,
-            text().rear_left,
-            text().rear_right,
-        ];
+    fn mapping(&mut self, ui: &mut Ui, link: &Link, board: &Board) {
+        let t = text::text();
+        let names = [t.front_left, t.front_right, t.rear_left, t.rear_right];
         let Some(((_, cw), name)) = corners(self.layout)
             .into_iter()
             .zip(names)
@@ -284,7 +281,7 @@ impl Motors {
         };
         ui.label(theme::bold(name).color(theme::current(ui).accent));
         ui.horizontal(|ui| {
-            ui.label(text().pad);
+            ui.label(t.pad);
             for pad in Pad::ALL {
                 if ui
                     .selectable_label(pad == self.selected, pad.number().to_string())
@@ -295,26 +292,21 @@ impl Motors {
                 }
             }
         });
-        ui.label(format!(
-            "GP{}    {} {}",
-            9 + self.selected.number(),
-            text().target,
-            if cw { text().cw } else { text().ccw }
-        ));
+        ui.label(format!("{} {}", t.target, if cw { t.cw } else { t.ccw }));
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.layout.props_out, false, text().props_in);
-            ui.selectable_value(&mut self.layout.props_out, true, text().props_out);
+            ui.selectable_value(&mut self.layout.props_out, false, t.props_in);
+            ui.selectable_value(&mut self.layout.props_out, true, t.props_out);
         });
-        if let Some(saved) = self.saved {
-            let changed = saved != self.layout && matches!(self.activity, Activity::Idle);
+        if board.can_save {
+            let changed = self.saved != self.layout && matches!(self.activity, Activity::Idle);
             if ui
-                .add_enabled(changed, Button::new(text().save_layout))
+                .add_enabled(changed, Button::new(t.save_layout))
                 .clicked()
             {
                 self.edit(link, Edit::SaveLayout(self.layout));
             }
         } else {
-            ui.weak(text().preview_only);
+            ui.weak(t.preview_only);
         }
     }
 }
@@ -327,6 +319,7 @@ fn corners(layout: Layout) -> [(Pad, bool); 4] {
 }
 
 fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool) -> Option<Pad> {
+    let t = text::text();
     let palette = theme::current(ui);
     let (response, p) = ui.allocate_painter(egui::vec2(width, width * 0.89), Sense::click());
     let center = response.rect.center();
@@ -356,7 +349,7 @@ fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool)
     p.text(
         center - egui::vec2(0., width * 0.39),
         Align2::CENTER_CENTER,
-        text().forward,
+        t.forward,
         FontId::proportional((width * 0.035).clamp(10., 15.)),
         white,
     );
@@ -395,14 +388,14 @@ fn diagram(ui: &mut Ui, width: f32, layout: Layout, selected: Pad, active: bool)
         p.text(
             pos - egui::vec2(0., radius * 0.15),
             Align2::CENTER_CENTER,
-            format!("{} {}", text().pad, pad.number()),
+            format!("{} {}", t.pad, pad.number()),
             FontId::proportional(radius * 0.38),
             white,
         );
         p.text(
             pos + egui::vec2(0., radius * 0.26),
             Align2::CENTER_CENTER,
-            if cw { text().cw } else { text().ccw },
+            if cw { t.cw } else { t.ccw },
             FontId::proportional((radius * 0.24).max(10.)),
             color,
         );
@@ -452,25 +445,26 @@ mod tests {
 
     #[test]
     fn ignore_stale_and_duplicate_edits() {
-        let mut motors = Motors::new(Layout::MINI, true);
+        let mut motors = Motors::from_saved(Layout::MINI);
         motors.activity = Activity::Editing {
             id: 2,
             edit: Edit::SaveLayout(Layout::LIBRE),
         };
         motors.edited(1, Outcome::LayoutSaved);
         assert!(matches!(motors.activity, Activity::Editing { .. }));
-        assert_eq!(motors.saved, Some(Layout::MINI));
+        assert_eq!(motors.saved, Layout::MINI);
         motors.edited(2, Outcome::Rejected);
         motors.edited(2, Outcome::LayoutSaved);
         assert!(matches!(motors.activity, Activity::Idle));
-        assert_eq!(motors.saved, Some(Layout::MINI));
+        assert_eq!(motors.saved, Layout::MINI);
     }
 
     #[test]
     fn click_pad_then_hold_and_lose_focus() {
+        let t = text::text();
         let link = link::run("/dev/not-a-port".into(), || {});
         let ctx = egui::Context::default();
-        let mut motors = Motors::new(Layout::MINI, false);
+        let mut motors = Motors::from_saved(Layout::MINI);
         let frame = |m: &mut Motors, events, focused| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -481,7 +475,7 @@ mod tests {
                 focused,
                 ..Default::default()
             };
-            let mut frame = ctx.run_ui(input, |ui| m.show(ui, &link));
+            let mut frame = ctx.run_ui(input, |ui| m.render(ui, &link, &Board::preview()));
             frame.textures_delta.clear();
             frame
         };
@@ -510,15 +504,17 @@ mod tests {
         };
         frame(&mut motors, vec![], true);
         let screen = frame(&mut motors, vec![], true);
+        // the selected pad and target direction are independent of the gpio
+        locate(&screen, &format!("{} {}", t.target, t.cw));
         let pad = locate(&screen, "Pad 3");
         frame(&mut motors, button(pad, true), true);
         frame(&mut motors, button(pad, false), true);
         assert_eq!(motors.selected, Pad::Three);
-        let spin = locate(&screen, text().hold_to_spin);
+        let spin = locate(&screen, t.hold_to_spin);
         frame(&mut motors, button(spin, true), true);
         assert!(!motors.spinning());
         frame(&mut motors, button(spin, false), true);
-        let check = locate(&screen, text().props_removed);
+        let check = locate(&screen, t.props_removed);
         frame(&mut motors, button(check, true), true);
         frame(&mut motors, button(check, false), true);
         assert!(motors.props_removed);

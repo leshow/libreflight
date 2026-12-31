@@ -27,6 +27,20 @@ const GIVE_UP: Duration = Duration::from_secs(3);
 pub struct Board {
     pub name: String,
     pub firmware: String,
+    pub can_save: bool,
+    pub throttle_cap: u8,
+}
+
+#[cfg(test)]
+impl Board {
+    pub fn preview() -> Self {
+        Self {
+            name: "mini_zero".into(),
+            firmware: "test".into(),
+            can_save: false,
+            throttle_cap: 65,
+        }
+    }
 }
 
 /// something that happened on the link
@@ -35,10 +49,6 @@ pub enum Event {
     /// the board is in config mode
     Connected(Board),
     Settings(SettingsReply),
-    Tuning {
-        tuning: protocol::Tuning,
-        can_save: bool,
-    },
     Available(Topic),
     Sample(Instant, Telemetry),
     /// link is gone, with the reason. nothing comes after this
@@ -85,7 +95,9 @@ impl CloseReason {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsReply {
-    Layout { layout: Layout, can_save: bool },
+    Layout(Layout),
+    Tuning(protocol::Tuning),
+    Rates(protocol::Rates),
     Edited { id: u32, outcome: Outcome },
 }
 
@@ -252,12 +264,16 @@ impl Connection {
                     msgv,
                     board,
                     firmware,
+                    can_save,
+                    throttle_cap,
                 },
-            ) => {
+            ) if throttle_cap <= 100 => {
                 check_version(msgv)?;
                 self.phase = Phase::Entering(Board {
                     name: board.into(),
                     firmware: firmware.into(),
+                    can_save,
+                    throttle_cap,
                 });
                 self.answered = Instant::now();
             }
@@ -270,17 +286,15 @@ impl Connection {
                     return Ok(Some(event));
                 }
             }
-            (Phase::Setup, ToHost::Layout { layout, can_save }) if layout.valid() => {
+            (Phase::Setup, ToHost::Layout(layout)) if layout.valid() => {
                 self.phase = Phase::Ready;
-                return Ok(Some(Event::Settings(SettingsReply::Layout {
-                    layout,
-                    can_save,
-                })));
+                return Ok(Some(Event::Settings(SettingsReply::Layout(layout))));
             }
-            (Phase::Ready | Phase::Editing { .. }, ToHost::Tuning { tuning, can_save })
-                if tuning.valid() =>
-            {
-                return Ok(Some(Event::Tuning { tuning, can_save }));
+            (Phase::Ready | Phase::Editing { .. }, ToHost::Tuning(tuning)) if tuning.valid() => {
+                return Ok(Some(Event::Settings(SettingsReply::Tuning(tuning))));
+            }
+            (Phase::Ready | Phase::Editing { .. }, ToHost::Rates(rates)) if rates.valid() => {
+                return Ok(Some(Event::Settings(SettingsReply::Rates(rates))));
             }
             (Phase::Ready, ToHost::Available(topic)) => return Ok(Some(Event::Available(topic))),
             (Phase::Ready, ToHost::Telemetry(sample)) => {
@@ -440,15 +454,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_valid_hello_can_supply_board_settings() {
+        let mut conn = Connection {
+            phase: Phase::Hello,
+            answered: Instant::now(),
+        };
+        let hello = |throttle_cap| ToHost::Hello {
+            msgv: protocol::VERSION,
+            board: "mini_zero",
+            firmware: "test",
+            can_save: false,
+            throttle_cap,
+        };
+        assert_eq!(conn.receive(hello(101)).unwrap(), None);
+        assert_eq!(conn.heartbeat(), ToFc::Hello);
+        conn.receive(hello(65)).unwrap();
+        conn.receive(hello(100)).unwrap();
+        assert_eq!(
+            conn.receive(ToHost::Config).unwrap(),
+            Some(Event::Connected(Board::preview()))
+        );
+    }
+
+    #[test]
     fn motor_commands_require_a_valid_layout_and_fresh_link() {
         let mut conn = Connection {
             phase: Phase::Hello,
             answered: Instant::now(),
         };
-        let layout = ToHost::Layout {
-            layout: Layout::MINI,
-            can_save: false,
-        };
+        let layout = ToHost::Layout(Layout::MINI);
         let spin = Spin::Hold {
             pad: protocol::Pad::One,
             press: 1,
@@ -463,16 +497,17 @@ mod tests {
             pads: [protocol::Pad::One; 4],
             props_out: false,
         };
-        assert_eq!(
-            conn.receive(ToHost::Layout {
-                layout: invalid,
-                can_save: true
-            })
-            .unwrap(),
-            None
-        );
+        assert_eq!(conn.receive(ToHost::Layout(invalid)).unwrap(), None);
         assert!(matches!(conn.phase, Phase::Setup));
+        let rates = |throttle_pct| {
+            ToHost::Rates(protocol::Rates {
+                throttle_pct,
+                ..Default::default()
+            })
+        };
+        assert_eq!(conn.receive(rates(100)).unwrap(), None);
         conn.receive(layout).unwrap();
+        assert_eq!(conn.receive(rates(101)).unwrap(), None);
         assert_eq!(conn.command(request()), Ok(ToFc::Spin(spin)));
         assert_eq!(
             conn.command((Instant::now() - MAX_REQUEST_AGE, Command::Spin(spin))),
@@ -533,7 +568,10 @@ mod tests {
     }
 
     fn check_tabs(mode: eframe::egui::Theme) {
-        use crate::tabs::{Tab, Tabs};
+        use crate::{
+            tabs::{Tab, Tabs},
+            text,
+        };
         use eframe::egui;
 
         let (requests, commands) = mpsc::channel();
@@ -545,15 +583,9 @@ mod tests {
             requests,
             reads,
         };
-        let board = Board {
-            name: "mini_zero".into(),
-            firmware: "test".into(),
-        };
+        let board = Board::preview();
         let mut tabs = Tabs::default();
-        tabs.reply(SettingsReply::Layout {
-            layout: Layout::MINI,
-            can_save: false,
-        });
+        tabs.reply(SettingsReply::Layout(Layout::MINI));
         assert!(!tabs.has_receiver());
         tabs.available(Topic::Receiver);
         let ctx = egui::Context::default();
@@ -571,14 +603,32 @@ mod tests {
                 |ui| tabs.show(ui, &link, &board, "test"),
             );
             view.textures_delta.clear();
+            view.shapes
         };
         show(&mut tabs);
         tabs.select(Tab::Motors, &link);
         show(&mut tabs);
         assert!(polls.try_recv().is_err());
-        tabs.tuning(protocol::Tuning::default(), false);
+        tabs.reply(SettingsReply::Tuning(protocol::Tuning::default()));
         tabs.select(Tab::Pid, &link);
         show(&mut tabs);
+        assert!(polls.try_recv().is_err());
+        tabs.reply(SettingsReply::Rates(protocol::Rates::default()));
+        tabs.select(Tab::Rates, &link);
+        show(&mut tabs);
+        let shapes = show(&mut tabs);
+        for label in [
+            "185.0 deg/s",
+            "Firmware cap 65% / effective limit 65%",
+            text::text().settings_read_only,
+        ] {
+            assert!(
+                shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label)),
+                "missing {label}"
+            );
+        }
         assert!(polls.try_recv().is_err());
         tabs.select(Tab::Receiver, &link);
         show(&mut tabs);
@@ -662,9 +712,11 @@ mod tests {
             msgv: protocol::VERSION,
             board: "libre_fc",
             firmware: "0.1.0",
+            can_save: true,
+            throttle_cap: 75,
         };
 
-        fn connect(board: &mut TTYPort, link: &Link) {
+        fn connect(board: &mut TTYPort, link: &Link) -> Board {
             // ignore the first one, so it has to ask again
             wait_for(board, ToFc::Hello);
             wait_for(board, ToFc::Hello);
@@ -675,9 +727,100 @@ mod tests {
             answer(board, ToHost::Busy);
             wait_for(board, ToFc::Config);
             answer(board, ToHost::Config);
-            assert!(
-                matches!(super::next(link), Event::Connected(board) if board.name == "libre_fc")
+            let Event::Connected(board) = super::next(link) else {
+                panic!("missing board")
+            };
+            assert_eq!(board.name, "libre_fc");
+            assert!(board.can_save);
+            assert_eq!(board.throttle_cap, 75);
+            board
+        }
+
+        #[test]
+        fn setup_cancels_then_confirms_one_erase_over_serial() {
+            use crate::{tabs::Tabs, text};
+            use eframe::egui;
+
+            let (mut port, _app, link) = fake_board();
+            let board = connect(&mut port, &link);
+            wait_for(&mut port, ToFc::GetLayout);
+            answer(&mut port, ToHost::Layout(Layout::LIBRE));
+            let mut tabs = Tabs::default();
+            let Event::Settings(layout) = super::next(&link) else {
+                panic!("missing layout")
+            };
+            tabs.reply(layout);
+            let ctx = egui::Context::default();
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(720., 500.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| tabs.show(ui, &link, &board, "test"),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let mut click = |label: &str| {
+                frame(vec![]);
+                let screen = frame(vec![]);
+                let pos = screen
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"));
+                for pressed in [true, false] {
+                    frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                }
+            };
+            let t = text::text();
+            click(t.erase_settings);
+            click(t.cancel);
+            assert_eq!(link.edit_id.get(), 0);
+            click(t.erase_settings);
+            click(t.erase_confirm);
+            assert_eq!(link.edit_id.get(), 1);
+            wait_for(
+                &mut port,
+                ToFc::Edit {
+                    id: 1,
+                    edit: Edit::EraseSettings,
+                },
             );
+            assert!(!tabs.erased());
+            answer(
+                &mut port,
+                ToHost::Edited {
+                    id: 1,
+                    outcome: Outcome::SettingsErased,
+                },
+            );
+            let Event::Settings(reply) = super::next(&link) else {
+                panic!("missing erase result")
+            };
+            tabs.reply(reply);
+            assert!(tabs.erased());
+            drop(link);
+            wait_for(&mut port, ToFc::Spin(Spin::Stop));
+            wait_for(&mut port, ToFc::Reboot);
         }
 
         #[test]
@@ -691,23 +834,14 @@ mod tests {
         }
 
         #[test]
-        fn motor_and_pid_edits_share_one_sequence_over_serial() {
+        fn settings_edits_share_one_sequence_over_serial() {
             let (mut board, _app, link) = fake_board();
             connect(&mut board, &link);
             wait_for(&mut board, ToFc::GetLayout);
-            answer(
-                &mut board,
-                ToHost::Layout {
-                    layout: Layout::MINI,
-                    can_save: false,
-                },
-            );
+            answer(&mut board, ToHost::Layout(Layout::MINI));
             assert_eq!(
                 super::next(&link),
-                Event::Settings(SettingsReply::Layout {
-                    layout: Layout::MINI,
-                    can_save: false
-                })
+                Event::Settings(SettingsReply::Layout(Layout::MINI))
             );
             let pad = protocol::Pad::Two;
             let hold = Spin::Hold { pad, press: 1 };
@@ -737,19 +871,10 @@ mod tests {
             );
             // a new tab must never reuse the previous motor command id
             let mut tuning = protocol::Tuning::default();
-            answer(
-                &mut board,
-                ToHost::Tuning {
-                    tuning,
-                    can_save: true,
-                },
-            );
+            answer(&mut board, ToHost::Tuning(tuning));
             assert_eq!(
                 super::next(&link),
-                Event::Tuning {
-                    tuning,
-                    can_save: true
-                }
+                Event::Settings(SettingsReply::Tuning(tuning))
             );
             tuning.pitch.ki_milli = 1200;
             let edit = Edit::SaveTuning(tuning);
@@ -776,6 +901,32 @@ mod tests {
                     outcome: Outcome::TuningSaved
                 })
             );
+            let mut rates = protocol::Rates::default();
+            answer(&mut board, ToHost::Rates(rates));
+            assert_eq!(
+                super::next(&link),
+                Event::Settings(SettingsReply::Rates(rates))
+            );
+            rates.roll.expo_pct = 20;
+            rates.pitch.max_dps = 520;
+            rates.throttle_pct = 60;
+            let edit = Edit::SaveRates(rates);
+            assert_eq!(link.submit(edit), 3);
+            wait_for(&mut board, ToFc::Edit { id: 3, edit });
+            answer(
+                &mut board,
+                ToHost::Edited {
+                    id: 3,
+                    outcome: Outcome::RatesSaved,
+                },
+            );
+            assert_eq!(
+                super::next(&link),
+                Event::Settings(SettingsReply::Edited {
+                    id: 3,
+                    outcome: Outcome::RatesSaved
+                })
+            );
             drop(link);
             wait_for(&mut board, ToFc::Spin(Spin::Stop));
             wait_for(&mut board, ToFc::Reboot);
@@ -786,13 +937,7 @@ mod tests {
             let (mut board, _app, link) = fake_board();
             connect(&mut board, &link);
             wait_for(&mut board, ToFc::GetLayout);
-            answer(
-                &mut board,
-                ToHost::Layout {
-                    layout: Layout::MINI,
-                    can_save: false,
-                },
-            );
+            answer(&mut board, ToHost::Layout(Layout::MINI));
             answer(&mut board, ToHost::Available(Topic::Receiver));
             assert!(matches!(super::next(&link), Event::Settings(_)));
             assert_eq!(super::next(&link), Event::Available(Topic::Receiver));

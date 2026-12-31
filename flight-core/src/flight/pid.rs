@@ -4,31 +4,36 @@ use protocol::{Gains, Tuning};
 /// converts a roll or pitch stick position to a target rate
 pub struct Level {
     max_tilt: f32,
-    gain: f32,
+    kp: f32,
 }
 
 impl From<Tuning> for Level {
     fn from(settings: Tuning) -> Self {
         Self {
             max_tilt: f32::from(settings.tilt_deg).to_radians(),
-            gain: settings.level_gain(),
+            kp: settings.level_gain(),
         }
     }
 }
 
 impl Level {
     pub fn rate(&self, stick: f32, angle: f32) -> f32 {
-        use core::f32::consts::PI;
-        let error = stick * self.max_tilt - angle;
-        // take the shortest turn across the +/- pi boundary
-        let wrapped = libm::fmodf(error + PI, 2.0 * PI);
-        let delta = if wrapped < 0.0 {
-            wrapped + 2.0 * PI
-        } else {
-            wrapped
-        };
-        self.gain * (delta - PI)
+        let target_angle = stick * self.max_tilt; // (capped to max_tilt)
+        let error_angle = wrap_angle(target_angle - angle); // get error angle between target and where we are
+        self.kp * error_angle // multple by kp gain
     }
+}
+
+fn wrap_angle(error: f32) -> f32 {
+    use core::f32::consts::PI;
+    // take the shortest turn across the +/- pi boundary
+    let wrapped = libm::fmodf(error + PI, 2.0 * PI);
+    let delta = if wrapped < 0.0 {
+        wrapped + 2.0 * PI
+    } else {
+        wrapped
+    };
+    delta - PI
 }
 
 #[derive(Clone, Copy)]
@@ -133,7 +138,7 @@ impl Pid {
 
 #[cfg(test)]
 mod tests {
-    use super::{Integral, Pid};
+    use super::{Integral, Level, Pid};
 
     const DT: f32 = 0.001;
 
@@ -226,18 +231,35 @@ mod tests {
             let pid = Pid::from(axis);
             assert_eq!([pid.kp, pid.ki, pid.kd, pid.i_limit], expected);
         }
-        let level = super::Level::from(t);
+        let level = Level::from(t);
         assert!((level.rate(1.0, 0.0).to_degrees() - 75.0).abs() < 0.001);
     }
 
     #[test]
     fn configured_level_gain_and_tilt_set_rate_in_radians() {
-        let level = super::Level::from(protocol::Tuning {
+        let level = Level::from(protocol::Tuning {
             level_centi: 450,
             tilt_deg: 40,
             ..Default::default()
         });
         assert!((level.rate(0.5, 10f32.to_radians()).to_degrees() - 45.0).abs() < 0.001);
         assert!(level.rate(1.0, -175f32.to_radians()) < 0.0);
+    }
+
+    #[test]
+    fn angle_error_takes_the_shorter_turn_in_both_directions() {
+        for (error, expected) in [(185_f32, -175.), (-185., 175.), (0., 0.)] {
+            let wrapped = super::wrap_angle(error.to_radians());
+            assert!((wrapped.to_degrees() - expected).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn centered_stick_commands_leveling_toward_zero() {
+        let level = Level::from(protocol::Tuning::default());
+        for (tilt, expected) in [(-15_f32, 45.), (0., 0.), (15., -45.)] {
+            let rate = level.rate(0., tilt.to_radians());
+            assert!((rate.to_degrees() - expected).abs() < 0.001);
+        }
     }
 }

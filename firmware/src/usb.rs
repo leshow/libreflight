@@ -17,7 +17,7 @@ use protocol::{
 use static_cell::StaticCell;
 
 use crate::{
-    config::{LAYOUT, MODE, Mode, TUNING, WANTED},
+    config::{LAYOUT, MODE, Mode, RATES, TUNING, WANTED},
     radio::{CONTROLS, ThreeToggle},
 };
 
@@ -41,7 +41,7 @@ type Serial = CdcAcmClass<'static, UsbDriver>;
 const PACKET: usize = 64;
 
 #[embassy_executor::task]
-pub(crate) async fn run(driver: UsbDriver, board: &'static str) {
+pub(crate) async fn run(driver: UsbDriver, board: &'static str, can_save: bool) {
     // pid.codes test id, needs a real one before this gets released
     let mut config = Config::new(0x1209, 0x0001);
     config.manufacturer = Some("libreflight");
@@ -63,11 +63,18 @@ pub(crate) async fn run(driver: UsbDriver, board: &'static str) {
     let mut serial = CdcAcmClass::new(&mut builder, STATE.init(State::new()), PACKET as u16);
     let mut usb = builder.build();
 
+    let hello = ToHost::Hello {
+        msgv: protocol::VERSION,
+        board,
+        firmware: env!("CARGO_PKG_VERSION"),
+        can_save,
+        throttle_cap: crate::THROTTLE_CAP,
+    };
     let serve = async {
         loop {
             serial.wait_connection().await;
             // unplugging only makes this wait, it returns when usb gets plugged in again
-            let _ = answer(&mut serial, board).await;
+            let _ = answer(&mut serial, &hello).await;
             stop();
         }
     };
@@ -120,7 +127,7 @@ fn read(topic: Topic) -> Telemetry {
 }
 
 // answers requests until the connection resets
-async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
+async fn answer(serial: &mut Serial, hello: &ToHost<'_>) -> Result<(), EndpointError> {
     let wanted = WANTED.sender();
     let mut enabled = false;
     let mut last_edit = None;
@@ -135,12 +142,7 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                     stop();
                     enabled = false;
                     last_edit = None;
-                    let hello = ToHost::Hello {
-                        msgv: protocol::VERSION,
-                        board,
-                        firmware: env!("CARGO_PKG_VERSION"),
-                    };
-                    send(serial, &hello).await?;
+                    send(serial, hello).await?;
                 }
                 Ok(ToFc::Config) => {
                     wanted.send((Mode::Config, Instant::now()));
@@ -158,15 +160,17 @@ async fn answer(serial: &mut Serial, board: &str) -> Result<(), EndpointError> {
                 }
                 Ok(ToFc::GetLayout) => {
                     stop();
-                    if let Some((layout, can_save)) = LAYOUT
+                    if let Some(layout) = LAYOUT
                         .try_get()
                         .filter(|_| MODE.try_get() == Some(Mode::Config))
                     {
                         enabled = true;
-                        send(serial, &ToHost::Layout { layout, can_save }).await?;
-                        // older boards omit this frame, keeping the tab disabled
+                        send(serial, &ToHost::Layout(layout)).await?;
                         if let Some(tuning) = TUNING.try_get() {
-                            send(serial, &ToHost::Tuning { tuning, can_save }).await?;
+                            send(serial, &ToHost::Tuning(tuning)).await?;
+                        }
+                        if let Some(rates) = RATES.try_get() {
+                            send(serial, &ToHost::Rates(rates)).await?;
                         }
                         send(serial, &ToHost::Available(Topic::Receiver)).await?;
                         send(serial, &ToHost::Available(Topic::Imu)).await?;

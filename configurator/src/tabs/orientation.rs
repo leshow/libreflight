@@ -77,10 +77,6 @@ impl Orientation {
         let imu = latest.map(|sample| sample.imu);
         let rx = latest.and_then(|sample| sample.receiver(now));
 
-        ui.horizontal(|ui| {
-            ui.heading(text().setup);
-            ui.weak(text().setup_rate);
-        });
         ui.add_space(6.);
         ScrollArea::vertical().show(ui, |ui| {
             let width = ui.available_width();

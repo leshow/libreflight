@@ -5,7 +5,7 @@
 use postcard::accumulator::{CobsAccumulator, FeedResult};
 use serde::{Deserialize, Serialize};
 
-/// once this is released, bump it whenever a message changes shape
+/// usb message format, independent of the flash record version
 pub const VERSION: u8 = 1;
 
 /// largest encoded message, including framing
@@ -102,6 +102,61 @@ impl Tuning {
     }
 }
 
+/// actual rates for one acro axis, in degrees per second
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActualRates {
+    pub center_dps: u16,
+    pub max_dps: u16,
+    pub expo_pct: u8,
+}
+
+impl Default for ActualRates {
+    fn default() -> Self {
+        Self {
+            center_dps: 70,
+            max_dps: 670,
+            expo_pct: 0,
+        }
+    }
+}
+
+impl ActualRates {
+    // the icm42688 runs at +/-2000 deg/s
+    pub const MAX: core::ops::RangeInclusive<u16> = 1..=2000;
+
+    fn valid(self) -> bool {
+        Self::MAX.contains(&self.max_dps) && self.center_dps <= self.max_dps && self.expo_pct <= 100
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rates {
+    pub roll: ActualRates,
+    pub pitch: ActualRates,
+    pub throttle_pct: u8,
+}
+
+impl Default for Rates {
+    fn default() -> Self {
+        Self {
+            roll: ActualRates::default(),
+            pitch: ActualRates::default(),
+            throttle_pct: 100,
+        }
+    }
+}
+
+impl Rates {
+    pub fn valid(self) -> bool {
+        self.roll.valid() && self.pitch.valid() && self.throttle_pct <= 100
+    }
+
+    // the board can enforce a lower ceiling for testing
+    pub fn throttle_limit(self, firmware_cap: u8) -> u8 {
+        self.throttle_pct.min(firmware_cap)
+    }
+}
+
 /// physical pads in front left, front right, rear left, rear right order
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
@@ -163,6 +218,8 @@ pub enum Edit {
     SaveDirection(Pad),
     SaveLayout(Layout),
     SaveTuning(Tuning),
+    SaveRates(Rates),
+    EraseSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +229,8 @@ pub enum Outcome {
     LayoutSaved,
     StorageError,
     TuningSaved,
+    RatesSaved,
+    SettingsErased,
 }
 
 /// a receiver frame this old no longer counts as control input
@@ -259,8 +318,7 @@ pub enum ToFc {
 }
 
 /// Sent by the flight controller
-// INVARIANT: Hello stays first and starts with the version, so mismatched versions can still
-// tell each other apart
+// keep hello first and the version at the start of its payload
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToHost<'a> {
     /// answer to [`ToFc::Hello`]
@@ -268,25 +326,22 @@ pub enum ToHost<'a> {
         msgv: u8,
         board: &'a str,
         firmware: &'a str,
+        can_save: bool,
+        throttle_cap: u8,
     },
     /// answer to [`ToFc::Config`], we're in config mode
     Config,
     /// answer to [`ToFc::Config`], can't go into config mode right now. armed or still starting
     Busy,
-    Layout {
-        layout: Layout,
-        can_save: bool,
-    },
+    Layout(Layout),
     Edited {
         id: u32,
         outcome: Outcome,
     },
     Available(Topic),
     Telemetry(Telemetry),
-    Tuning {
-        tuning: Tuning,
-        can_save: bool,
-    },
+    Tuning(Tuning),
+    Rates(Rates),
 }
 
 /// Encodes a message into `buf`, none if it doesn't fit
@@ -340,11 +395,15 @@ mod tests {
         msgv: VERSION,
         board: "libre_fc",
         firmware: "0.1.0",
+        can_save: true,
+        throttle_cap: 100,
     };
     const SECOND: ToHost = ToHost::Hello {
         msgv: 0,
         board: "mini_zero",
         firmware: "",
+        can_save: false,
+        throttle_cap: 65,
     };
 
     // both messages back to back, returns the length
@@ -367,6 +426,16 @@ mod tests {
                 }
             }
             assert_eq!(seen, 2, "chunk size {size}");
+        }
+    }
+
+    #[test]
+    fn handshake_and_layout_fit_one_usb_packet() {
+        let mut buf = [0; MAX_FRAME];
+        for msg in [FIRST, SECOND, ToHost::Layout(Layout::LIBRE)] {
+            let mut frame = super::encode(&msg, &mut buf).unwrap();
+            assert!(frame.len() < MAX_FRAME);
+            assert_eq!(Decoder::default().decode(&mut frame), Some(Ok(msg)));
         }
     }
 
@@ -471,6 +540,10 @@ mod motor_tests {
         }
         for msg in [
             ToFc::GetLayout,
+            ToFc::Edit {
+                id: u32::MAX,
+                edit: Edit::EraseSettings,
+            },
             ToFc::Spin(Spin::Hold {
                 pad: Pad::Two,
                 press: u32::MAX,
@@ -528,17 +601,89 @@ mod motor_tests {
             id: u32::MAX,
             edit: Edit::SaveTuning(tuning),
         };
-        let reply = ToHost::Tuning {
-            tuning,
-            can_save: true,
-        };
+        let reply = ToHost::Tuning(tuning);
         let mut buf = [0; MAX_FRAME];
         let mut decoder = Decoder::default();
         let mut frame = super::encode(&edit, &mut buf).unwrap();
         assert_eq!(frame.len(), 49);
         assert_eq!(decoder.decode::<ToFc>(&mut frame), Some(Ok(edit)));
         let mut frame = super::encode(&reply, &mut buf).unwrap();
-        assert_eq!(frame.len(), 44);
+        assert_eq!(frame.len(), 43);
+        assert_eq!(decoder.decode::<ToHost>(&mut frame), Some(Ok(reply)));
+    }
+
+    #[test]
+    fn rates_reject_invalid_axes_and_percentages() {
+        let mut r = Rates::default();
+        assert!(r.valid());
+        for axis in [
+            ActualRates {
+                center_dps: 0,
+                max_dps: 0,
+                expo_pct: 0,
+            },
+            ActualRates {
+                max_dps: 2001,
+                ..r.roll
+            },
+            ActualRates {
+                center_dps: 671,
+                ..r.roll
+            },
+            ActualRates {
+                expo_pct: 101,
+                ..r.roll
+            },
+        ] {
+            assert!(!Rates { roll: axis, ..r }.valid());
+            assert!(!Rates { pitch: axis, ..r }.valid());
+        }
+        r.throttle_pct = 101;
+        assert!(!r.valid());
+    }
+
+    #[test]
+    fn throttle_uses_the_lower_limit_without_compounding() {
+        for (saved, cap, expected) in [
+            (100, 100, 100),
+            (60, 80, 60),
+            (80, 60, 60),
+            (0, 100, 0),
+            (100, 0, 0),
+        ] {
+            let rates = Rates {
+                throttle_pct: saved,
+                ..Rates::default()
+            };
+            assert!(rates.valid());
+            assert_eq!(rates.throttle_limit(cap), expected);
+        }
+    }
+
+    #[test]
+    fn rates_fit_even_with_max_length_integers() {
+        let axis = ActualRates {
+            center_dps: u16::MAX,
+            max_dps: u16::MAX,
+            expo_pct: u8::MAX,
+        };
+        let rates = Rates {
+            roll: axis,
+            pitch: axis,
+            throttle_pct: u8::MAX,
+        };
+        let edit = ToFc::Edit {
+            id: u32::MAX,
+            edit: Edit::SaveRates(rates),
+        };
+        let reply = ToHost::Rates(rates);
+        let mut buf = [0; MAX_FRAME];
+        let mut decoder = Decoder::default();
+        let mut frame = super::encode(&edit, &mut buf).unwrap();
+        assert_eq!(frame.len(), 24);
+        assert_eq!(decoder.decode::<ToFc>(&mut frame), Some(Ok(edit)));
+        let mut frame = super::encode(&reply, &mut buf).unwrap();
+        assert_eq!(frame.len(), 18);
         assert_eq!(decoder.decode::<ToHost>(&mut frame), Some(Ok(reply)));
     }
 }

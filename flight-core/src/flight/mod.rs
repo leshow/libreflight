@@ -1,9 +1,26 @@
 pub mod filters;
 pub mod fusion;
 pub mod pid;
+pub mod rates;
 pub mod sensors;
 
 use nalgebra::Vector3;
+use protocol::Switch;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlightMode {
+    Angle,
+    Acro,
+}
+
+impl FlightMode {
+    pub fn from_aux2(position: Switch) -> Self {
+        match position {
+            Switch::Low | Switch::Mid => Self::Angle,
+            Switch::High => Self::Acro,
+        }
+    }
+}
 
 /// AccelBias
 ///
@@ -46,4 +63,16 @@ pub const fn parse_u64(s: &str) -> u64 {
         i += 1;
     }
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FlightMode, Switch};
+
+    #[test]
+    fn aux2_selects_acro_only_when_high() {
+        assert_eq!(FlightMode::from_aux2(Switch::Low), FlightMode::Angle);
+        assert_eq!(FlightMode::from_aux2(Switch::High), FlightMode::Acro);
+        assert_eq!(FlightMode::from_aux2(Switch::Mid), FlightMode::Angle);
+    }
 }

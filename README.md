@@ -30,25 +30,27 @@ rustup target add thumbv8m.main-none-eabihf
 
 See the [firmware guide](firmware/README.md) for wiring, motor setup,
 board selection and flashing. The [PID tuning tab](firmware/README.md#pid-tuning)
-lets you edit rate gains and leveling, compare simulated responses and save
-settings to the board. Disconnect to reboot and apply changes.
+lets you edit controller gains and leveling and compare simulated responses.
+Use [Rates](firmware/README.md#rates) to limit pilot throttle in both modes
+and adjust Acro roll and pitch. Save each tab separately, then disconnect
+to reboot and apply changes.
 
 ## Commands
 
 [just](https://github.com/casey/just) is optional. Run `just` to list the
 shortcuts. These examples start at the repository root.
 
-| Task | Shortcut | Without just |
-| --- | --- | --- |
-| Open the configurator | `just config` | `cargo run -p configurator` |
-| Run host tests with all features | `just test` | `cargo test --all-features` |
-| Format the workspace | `just fmt` | `cargo fmt --all` |
-| Build both boards | `just build` | `(cd firmware && cargo build --profile firmware)` |
-| Show flash and RAM use | `just size mini_zero` | `(cd firmware && cargo rustc --profile firmware --bin mini_zero -- -C link-arg=--print-memory-usage)` |
-| Flash and stream logs over SWD | `just flash mini_zero` | `(cd firmware && cargo flash-probe --bin mini_zero)` |
-| Flash over USB in BOOTSEL mode | `just flash-usb mini_zero` | `(cd firmware && cargo flash-usb --bin mini_zero)` |
-| Reattach to logs over SWD | `just attach mini_zero` | `probe-rs attach --chip RP235x --protocol swd target/thumbv8m.main-none-eabihf/firmware/mini_zero` |
-| Reset over SWD | `just reset` | `probe-rs reset --chip RP235x --protocol swd` |
+| Task                             | Shortcut                   | Without just                                                                                          |
+| -------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Open the configurator            | `just config`              | `cargo run -p configurator`                                                                           |
+| Run host tests with all features | `just test`                | `cargo test --all-features`                                                                           |
+| Format the workspace             | `just fmt`                 | `cargo fmt --all`                                                                                     |
+| Build both boards                | `just build`               | `(cd firmware && cargo build --profile firmware)`                                                     |
+| Show flash and RAM use           | `just size mini_zero`      | `(cd firmware && cargo rustc --profile firmware --bin mini_zero -- -C link-arg=--print-memory-usage)` |
+| Flash and stream logs over SWD   | `just flash mini_zero`     | `(cd firmware && cargo flash-probe --bin mini_zero)`                                                  |
+| Flash over USB in BOOTSEL mode   | `just flash-usb mini_zero` | `(cd firmware && cargo flash-usb --bin mini_zero)`                                                    |
+| Reattach to logs over SWD        | `just attach mini_zero`    | `probe-rs attach --chip RP235x --protocol swd target/thumbv8m.main-none-eabihf/firmware/mini_zero`    |
+| Reset over SWD                   | `just reset`               | `probe-rs reset --chip RP235x --protocol swd`                                                         |
 
 Use `libre_fc` or `mini_zero` to match your board. `just size` defaults to
 `libre_fc` and reports link-time memory use, excluding runtime stack usage.
@@ -56,11 +58,11 @@ Use `libre_fc` or `mini_zero` to match your board. `just size` defaults to
 Each of these shortcuts runs its Cargo command twice, once from the root
 for the host and once from `firmware/` for the RP2350.
 
-| Shortcut | Cargo command |
-| --- | --- |
-| `just check` | `cargo check --all-targets --all-features` |
+| Shortcut      | Cargo command                                              |
+| ------------- | ---------------------------------------------------------- |
+| `just check`  | `cargo check --all-targets --all-features`                 |
 | `just clippy` | `cargo clippy --all-targets --all-features -- -D warnings` |
-| `just doc` | `cargo doc --no-deps --all-features` |
+| `just doc`    | `cargo doc --no-deps --all-features`                       |
 
 ## Workspace
 

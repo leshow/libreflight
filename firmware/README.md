@@ -1,13 +1,19 @@
-# brushless mini quad on RP2350 (WIP)
+# rp2350 quad
 
-Brushless follow-up to the main [esp32-s3 quad](https://github.com/leshow/embassy_drone) - same overall goal, different everything else. Individual ESCs instead of MOSFET-driven brushed motors, RP2350 instead of ESP32-S3, plain `rustup`/stable instead of the Xtensa toolchain, icm42688 IMU and happymodel EP2 radio instead of wifi.
+Brushless follow-up to the main [esp32-s3 quad](https://github.com/leshow/embassy_drone). Brushed motors, RP2350 instead of ESP32-S3, plain `rustup`/stable instead of the Xtensa toolchain, icm42688 IMU and happymodel EP2 radio instead of wifi. More like a traditional quadcopter firmware.
 
 Currently, everything is basically functioning but it's not been properly PID tuned. It runs fully off battery, all 4 motors spin via dshot, EP2 binds to transmitter and decodes control packets (radiomaster pocket) -- on core 2, IMU fusion and motor mixing on core 1. The sensor ODR is set to 1khz and logs confirm we are able to easily hit that target.
 
+**This firmware should be fine to run on any rp2350 based micro controller provided you use the right gpio pins, which can be set in a new `.rs` file in `firmware/src/bin/`. Provided you set the pins to the mapping you are using for your board and are using a icm42688 imu, any rp2350a board should work. Those are really the only two hard requirements for the firmware. Everything else is your choice.**
+
+Absolutely no warranty is extended though, run at your own risk.
+
+## Parts list (for 1s supermini)
+
+Included if you want to do a mini 1s drone with breakout boards. You certainly dont have to, you can use a regular flight/esc stack as well on a larger quad.
+
 ![drone frame](images/front.png)
 ![drone frame](images/side.png)
-
-## Parts list (for supermini)
 
 | Part                        | Qty | Notes                                                                                   |
 | --------------------------- | --- | --------------------------------------------------------------------------------------- |
@@ -36,7 +42,7 @@ Currently, everything is basically functioning but it's not been properly PID tu
 Two separate power domains:
 
 - **Motors/ESCs**: direct off the 1S battery, unregulated - no boost converter in this path. Each MX-5A's power pads go straight to battery+/-, same raw-rail topology the brushed-motor build used minus the MOSFETs.
-- **RP2350 + EP2 receiver**: 1S battery -> TPS63802 buck-boost module (5V output) -> RP2350's `VSYS` pin and the EP2's `+5V` pad, off the same boosted rail. Not `VBUS` - that's raw USB pass-through only, unavailable once flying off battery.
+- **RP2350 + EP2 receiver**: 1S battery -> TPS63802 buck-boost module (5V output, switch to something like [openBEC](https://github.com/leshow/openBEC) if you're doing higher voltages or current supply) -> RP2350's `VSYS` pin and the EP2's `+5V` pad, off the same boosted rail. Not `VBUS` - that's raw USB pass-through only, unavailable once flying off battery.
 
 All grounds - battery, ESCs, RP2350, EP2, boost converter - share one common reference.
 
@@ -96,7 +102,8 @@ does not record flight logs.
 The normal `mini_zero` build supports USB motor setup with no IMU or receiver.
 Start the app from the repository root with `just config` or
 `cargo run -p configurator`, connect and select **Motors**.
-Use matching builds. Older protocol v1 builds may offer fewer tabs.
+Use matching firmware and configurator builds. Both report protocol v1,
+but earlier development builds used different USB messages.
 
 1. Remove propellers and secure the motors. Keep ESC power disconnected
    while wiring. Power the Mini over USB. Wire GP10, GP11, GP12 and GP13 to
@@ -118,23 +125,77 @@ Use matching builds. Older protocol v1 builds may offer fewer tabs.
 5. **Save layout and yaw** writes the board's settings. Disconnect to reboot
    and check the layout and motor order again with props removed.
 
+## Flight modes
+
+**AUX2 (CH6 / SB) selects the mode, including while armed.** Check the
+channel in Receiver before arming. AUX1 still controls arming.
+
+| AUX2          | Mode  | Roll and pitch                                                    |
+| ------------- | ----- | ----------------------------------------------------------------- |
+| Low or middle | Angle | Center the sticks to level the quad                               |
+| High          | Acro  | Center the sticks to request zero rotation, with no self-leveling |
+
+Acro roll and pitch use Betaflight's [Actual Rates curve](https://github.com/betaflight/betaflight/blob/2026.12.2/src/main/fc/rc.c#L208-L217)
+with the [default profile](https://github.com/betaflight/betaflight/blob/2026.12.2/src/main/fc/controlrate_profile.c#L44-L53)
+of 70 center sensitivity, 670 deg/s maximum and zero expo. The curve is
+still nonlinear. Half stick requests 185 deg/s. The [Rates tab](#rates)
+previews the same [curve](../flight-core/src/flight/rates.rs) as the flight loop.
+
+Yaw keeps its linear 180 deg/s maximum and 10% center deadband in both
+modes. The deadband ignores small stick offsets. Gyro bias is handled
+separately during startup. Switching back to Angle
+immediately commands a correction toward the requested tilt, which can
+be abrupt if the quad is steeply banked.
+
+## Rates
+
+Remove the propellers, connect over USB and open **Rates**. The tab
+requires firmware that reports rates. The preview works without an IMU
+or receiver. Each axis has its own Acro settings.
+
+| Setting |   Default | Effect                                                 |
+| ------- | --------: | ------------------------------------------------------ |
+| Center  |  70 deg/s | Sets the slope near neutral, from zero to the max rate |
+| Max     | 670 deg/s | Target at full stick, adjustable from 1 to 2000 deg/s  |
+| Expo    |        0% | Increase up to 100% to soften mid-stick response       |
+
+The graph shows roll as a solid line and pitch as a dashed line. Opposite
+stick travel gives the same rate in the other direction. These settings
+leave Angle leveling and yaw unchanged. The allowed range does not imply
+the quad can track every requested rate.
+
+**Throttle limit** scales the pilot's throttle command in both modes.
+At 60%, half stick sends 30% to the mixer. Individual motors can exceed
+the limit during stabilization. **Even 0% can spin motors.** Disarm to
+stop them. The separate Motors tab tests are unaffected.
+
+The saved limit defaults to 100%. A build with `THROTTLE_CAP=60` enforces
+a 60% ceiling. The lower of the two percentages applies. The tab shows
+the effective limit when the firmware ceiling is below 100%. Build flags
+are not stored in flash. If you previously relied on a build flag, keep
+it when flashing the upgrade until you save and verify the desired limit.
+
+**Save to board** saves only this tab. Stop any motor tests first. Wait for
+confirmation, disconnect to reboot and reconnect to check the values.
+**Revert** restores the board settings and **Defaults** resets the draft.
+
 ## PID tuning
 
 Remove the propellers, connect over USB and open **PID tuning**. The tab
-appears enabled when the board reports its settings. Older firmware omits
-this message. An IMU and receiver are optional for editing.
+becomes available when the board reports its settings. An IMU and receiver
+are optional for editing.
 
 Drag a value or click it to type. The rate controller takes rad/s and
 outputs normalized mixer corrections. The I limit caps the contribution
 from the integral on each axis.
 
-| Axis | Kp | Ki | Kd | I limit |
-| --- | ---: | ---: | ---: | ---: |
-| Roll | 0.080 | 1.120 | 0.001000 | 0.300 |
-| Pitch | 0.080 | 1.180 | 0.001000 | 0.300 |
-| Yaw | 0.100 | 0.060 | 0 | 0.018 |
+| Axis  |    Kp |    Ki |       Kd | I limit |
+| ----- | ----: | ----: | -------: | ------: |
+| Roll  | 0.080 | 1.120 | 0.001000 |   0.300 |
+| Pitch | 0.080 | 1.180 | 0.001000 |   0.300 |
+| Yaw   | 0.100 | 0.060 |        0 |   0.018 |
 
-Level gain defaults to 3.00 and max tilt to 25 degrees. From level,
+In Angle mode, level gain defaults to 3.00 and max tilt to 25 degrees. From level,
 full roll or pitch stick requests 75 deg/s with these defaults. Yaw
 stick controls rate directly. The configurator and firmware accept Kp
 0.001-0.300, Ki 0-5, Kd 0-0.010, I limit 0-0.500, level gain 0.10-10
@@ -153,25 +214,41 @@ before flight. Unsaved edits disappear on disconnect.
 
 ## Board settings storage
 
-Two 4 KiB sectors at offsets 0x1FE000 and 0x1FF000 alternate on explicit
-saves. Each 64-byte v2 record contains the board type, generation, motor
-layout and PID settings. Saving either group preserves the other. The
-firmware reads the record back and verifies its CRC-16/CCITT-FALSE and
-contents before confirming a save. USB frames still fit in 64 bytes.
+On connection, the board reports whether it can save settings and its
+build-time throttle cap in the USB `Hello` message. Both remain fixed for
+the session. All USB frames fit in 64 bytes.
 
-Boot selects the newest valid record for the board. A failed CRC or an
-invalid layout or gain invalidates the entire record. If neither copy is
-valid, the board uses its original motor order and default gains. Existing
-v1 layout records load with default gains and upgrade on the next changed
-save. Older firmware cannot read v2 records. Verify the motor layout again
-after any downgrade or full erase. Keep both sectors free of other data.
+Each explicit save alternates between two reserved 4 KiB sectors at
+0x1FE000 and 0x1FF000. Each 64-byte v1 record contains the board type,
+generation, motor layout, PID settings, rates and throttle limit. Saving
+one group preserves the others. The firmware checks the contents and
+CRC-16/CCITT-FALSE after writing and before confirming the save.
+
+Boot selects the newest valid record for this board. Records with an
+unknown format, invalid CRC or out-of-range settings are skipped. With
+no valid copy, the board uses its original motor order and default gains
+and rates, including 100% throttle subject to the firmware cap.
 
 The RP2354A build enables this storage by default. On a Mini, verify the
 installed flash is at least 2 MiB and those sectors are free before enabling
 it with `just flash-usb mini_zero --features mini_flash_2m` or, from
 `firmware/`, `cargo flash-usb --bin mini_zero --features mini_flash_2m`. Without
-that feature, layout and PID edits stay in the app. Individual spin tests and Bluejay
-direction saves work with either build.
+that feature, layout, PID and Rates edits stay in the app and erase is
+disabled. Individual spin tests and Bluejay direction saves work with
+either build.
+
+### Erase board settings
+
+Remove props, connect and stop any motor test. In **Setup**, select
+**Erase board settings**, then **Erase and reboot**. This discards any
+unsaved edits and clears both copies of all board settings. It leaves the
+firmware and ESC settings intact, including ESC rotation directions.
+
+Keep USB connected. The firmware erases the older copy first and verifies
+every byte in both sectors. Once confirmed, the configurator disconnects
+and requests a reboot. After a failure or power loss, a previous copy may
+still load. Reconnect and check the motor mapping, directions, gains,
+rates and throttle limit before arming.
 
 ## Arming
 
