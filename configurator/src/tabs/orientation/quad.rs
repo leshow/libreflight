@@ -3,7 +3,7 @@
 //! screen sizes use egui points and angles use radians
 
 use crate::{text::text, theme};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui};
+use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, Sense, Shape, Stroke, Ui};
 use nalgebra::{UnitQuaternion, Vector3};
 use std::f32::consts::TAU;
 
@@ -36,7 +36,6 @@ struct Scene {
     center: Pos2,
     scale: f32,
     attitude: UnitQuaternion<f32>,
-    faces: Vec<(f32, Shape)>,
 }
 
 impl Scene {
@@ -44,55 +43,77 @@ impl Scene {
         self.center + egui::vec2(p.x, p.y) * self.scale
     }
 
-    fn face<const N: usize>(&mut self, points: [Vec3; N], color: Color32) {
-        // rotate the model first, then look at it through the fixed camera
-        let view = points.map(|point| project(self.attitude * point));
-        // one depth per face is enough to paint far faces first
-        let depth = view.iter().map(|v| v.z).sum::<f32>() / N as f32;
-        let polygon = view.map(|v| self.pixel(v)).to_vec();
-        self.faces
-            .push((depth, Shape::convex_polygon(polygon, color, Stroke::NONE)));
+    // rotate the model first, then look at it through the fixed camera
+    fn view(&self, model: Vec3) -> Vec3 {
+        project(self.attitude * model)
     }
 
-    fn solid<const N: usize>(&mut self, base: [Vec3; N], height: f32, color: Color32) {
+    fn faces_camera(&self, normal: Vec3) -> bool {
+        self.view(normal).z > 0.
+    }
+
+    // egui smooths polygon edges, which turns thin faces into long spikes. meshes skip that
+    fn face<const N: usize>(&self, mesh: &mut Mesh, points: [Vec3; N], color: Color32) {
+        let first = mesh.vertices.len() as u32;
+        for point in points {
+            mesh.colored_vertex(self.pixel(self.view(point)), color);
+        }
+        // faces are convex, so fan triangles out from the first corner
+        for i in 2..N as u32 {
+            mesh.add_triangle(first, first + i - 1, first + i);
+        }
+    }
+
+    // INVARIANT: base corners run counterclockwise from above, or the normals point inward
+    fn solid<const N: usize>(&self, base: [Vec3; N], height: f32, color: Color32) -> Mesh {
         const UNDERSIDE_SHADE: f32 = 0.55;
         const SIDE_SHADE: f32 = 0.58;
         const LIGHT_STRENGTH: f32 = 0.23;
 
+        // fade toward the background but stay opaque
+        let shaded = |amount| self.palette.background.lerp_to_gamma(color, amount);
         let lift = Vec3::z() * height;
-        self.face(base, color.gamma_multiply(UNDERSIDE_SHADE));
-        self.face(base.map(|point| point + lift), color);
+        let mut mesh = Mesh::default();
+        // skip hidden faces, the ones left never overlap
+        if self.faces_camera(Vec3::z()) {
+            self.face(&mut mesh, base.map(|point| point + lift), color);
+        } else {
+            self.face(&mut mesh, base, shaded(UNDERSIDE_SHADE));
+        }
 
         // walk the rim once, starting with the closing edge
-        let Some(&last) = base.last() else { return };
+        let Some(&last) = base.last() else {
+            return mesh;
+        };
         let mut start = last;
         for end in base {
-            // the side facing the light gets a brighter shade
-            let edge = (end - start).normalize();
-            let normal = self.attitude * edge.cross(&Vec3::z());
-            let shade = SIDE_SHADE + LIGHT_STRENGTH * normal.y;
-            self.face(
-                [start, end, end + lift, start + lift],
-                color.gamma_multiply(shade),
-            );
+            let normal = (end - start).normalize().cross(&Vec3::z());
+            if self.faces_camera(normal) {
+                // the side facing the light gets a brighter shade
+                let light = (self.attitude * normal).y;
+                self.face(
+                    &mut mesh,
+                    [start, end, end + lift, start + lift],
+                    shaded(SIDE_SHADE + LIGHT_STRENGTH * light),
+                );
+            }
             start = end;
         }
+        mesh
     }
 
-    fn disc(&mut self, center: Vec3, radius: f32, height: f32, color: Color32) {
+    fn disc(&self, center: Vec3, radius: f32, height: f32, color: Color32) -> Mesh {
         // approximate the circular rim with short straight edges
         const SIDES: usize = 16;
         let step = TAU / SIDES as f32;
         let ring: [_; SIDES] =
             std::array::from_fn(|i| center + direction(i as f32 * step) * radius);
-        self.solid(ring, height, color);
+        self.solid(ring, height, color)
     }
 
-    fn propeller(&mut self, axle: Vec3, phase: f32, color: Color32) {
+    fn blades(&self, axle: Vec3, phase: f32, color: Color32) -> Mesh {
         const BLADE_COUNT: usize = 3;
         const ANGLE_STEP: f32 = TAU / BLADE_COUNT as f32;
-        const CAP_RADIUS: f32 = 0.095;
-        const CAP_HEIGHT: f32 = 0.06;
 
         // distance along the blade and offset across it, from root to tip and back
         const BLADE_OUTLINE: [(f32, f32); 6] = [
@@ -104,25 +125,37 @@ impl Scene {
             (0., 0.05),
         ];
 
+        let mut mesh = Mesh::default();
         for i in 0..BLADE_COUNT {
             let along = direction(phase + i as f32 * ANGLE_STEP);
             // turn left a quarter turn to get the width direction
             let across = Vec3::new(-along.y, along.x, 0.);
             let blade =
                 BLADE_OUTLINE.map(|(length, offset)| axle + along * length + across * offset);
-            self.face(blade, color);
+            self.face(&mut mesh, blade, color);
         }
-        self.disc(axle, CAP_RADIUS, CAP_HEIGHT, self.palette.prop_cap);
+        mesh
     }
 
-    fn rotor(&mut self, hub: Vec3, phase: f32) {
-        const ARM_HALF_WIDTH: f32 = 0.10;
-        const ARM_THICKNESS: f32 = 0.09;
+    fn arm(&self, hub: Vec3) -> Mesh {
+        const HALF_WIDTH: f32 = 0.10;
+        const THICKNESS: f32 = 0.09;
+
+        // offset both sides of the arm perpendicular to its length
+        let side = hub.cross(&Vec3::z()).normalize() * HALF_WIDTH;
+        let base = [side, hub + side, hub - side, -side];
+        self.solid(base, THICKNESS, self.palette.arm)
+    }
+
+    // listed bottom to top
+    fn rotor(&self, hub: Vec3, phase: f32) -> Vec<Mesh> {
         const MOTOR_RADIUS: f32 = 0.21;
         const MOTOR_HEIGHT: f32 = 0.18;
         const BELL_RADIUS: f32 = 0.19;
         const BELL_HEIGHT: f32 = 0.07;
         const BELL_BASE: Vec3 = Vec3::new(0., 0., MOTOR_HEIGHT);
+        const CAP_RADIUS: f32 = 0.095;
+        const CAP_HEIGHT: f32 = 0.06;
         const AXLE_OFFSET: Vec3 = Vec3::new(0., 0., PROP_HEIGHT);
 
         // positive x points toward the nose
@@ -131,13 +164,13 @@ impl Scene {
         } else {
             self.palette.rear_prop
         };
-        // offset both sides of the arm perpendicular to its length
-        let side = hub.cross(&Vec3::z()).normalize() * ARM_HALF_WIDTH;
-        let arm = [side, hub + side, hub - side, -side];
-        self.solid(arm, ARM_THICKNESS, self.palette.arm);
-        self.disc(hub, MOTOR_RADIUS, MOTOR_HEIGHT, self.palette.motor);
-        self.disc(hub + BELL_BASE, BELL_RADIUS, BELL_HEIGHT, accent);
-        self.propeller(hub + AXLE_OFFSET, phase, accent);
+        let axle = hub + AXLE_OFFSET;
+        vec![
+            self.disc(hub, MOTOR_RADIUS, MOTOR_HEIGHT, self.palette.motor),
+            self.disc(hub + BELL_BASE, BELL_RADIUS, BELL_HEIGHT, accent),
+            self.blades(axle, phase, accent),
+            self.disc(axle, CAP_RADIUS, CAP_HEIGHT, self.palette.prop_cap),
+        ]
     }
 
     // the grid stays put as the quad tilts
@@ -162,7 +195,8 @@ impl Scene {
         }
     }
 
-    fn frame(&mut self) {
+    // meshes in paint order, the last one ends up on top
+    fn frame(&self) -> Vec<Mesh> {
         const MOTOR_X: f32 = 0.94;
         const MOTOR_Y: f32 = 1.;
         // stagger adjacent props independently of the arm length
@@ -174,13 +208,24 @@ impl Scene {
             (Vec3::new(MOTOR_X, MOTOR_Y, 0.), STAGGER),
         ];
 
-        for (hub, phase) in ROTORS {
-            self.rotor(hub, phase);
+        let arms = ROTORS.map(|(hub, _)| self.arm(hub));
+        let mut parts = vec![(Vec3::zeros(), self.body())];
+        parts.extend(ROTORS.map(|(hub, phase)| (hub, self.rotor(hub, phase))));
+        // far parts first
+        parts.sort_by(|(a, _), (b, _)| self.view(*a).z.total_cmp(&self.view(*b).z));
+        let layers = parts.into_iter().map(|(_, layers)| layers);
+
+        // the arms sit lowest, so they go first from above and last from below
+        if self.faces_camera(Vec3::z()) {
+            arms.into_iter().chain(layers.flatten()).collect()
+        } else {
+            let flipped = layers.flat_map(|layers| layers.into_iter().rev());
+            flipped.chain(arms).collect()
         }
-        self.body();
     }
 
-    fn body(&mut self) {
+    // listed bottom to top
+    fn body(&self) -> Vec<Mesh> {
         const THICKNESS: f32 = 0.10;
         const LOWER_Z: f32 = 0.05;
         const UPPER_Z: f32 = 0.21;
@@ -212,17 +257,25 @@ impl Scene {
         const REAR_FASTENERS: [Vec3; 2] =
             [Vec3::new(-0.42, -0.24, TOP), Vec3::new(-0.42, 0.24, TOP)];
 
-        self.solid(LOWER, THICKNESS, self.palette.lower_plate);
-        self.solid(UPPER, THICKNESS, self.palette.upper_plate);
-        self.face(NOSE_ARROW, self.palette.nose_arrow);
-        for center in REAR_FASTENERS {
-            self.disc(
-                center,
-                FASTENER_RADIUS,
-                FASTENER_HEIGHT,
-                self.palette.accent,
-            );
+        let mut layers = vec![
+            self.solid(LOWER, THICKNESS, self.palette.lower_plate),
+            self.solid(UPPER, THICKNESS, self.palette.upper_plate),
+        ];
+        // both markings are only on the top plate
+        if self.faces_camera(Vec3::z()) {
+            let mut arrow = Mesh::default();
+            self.face(&mut arrow, NOSE_ARROW, self.palette.nose_arrow);
+            layers.push(arrow);
+            layers.extend(REAR_FASTENERS.map(|center| {
+                self.disc(
+                    center,
+                    FASTENER_RADIUS,
+                    FASTENER_HEIGHT,
+                    self.palette.accent,
+                )
+            }));
         }
+        layers
     }
 }
 
@@ -244,18 +297,15 @@ pub fn show(ui: &mut Ui, attitude: UnitQuaternion<f32>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CORNER_RADIUS, palette.background);
-    let mut scene = Scene {
+    let scene = Scene {
         palette,
         center: rect.center(),
         scale: (width / VIEW_WIDTH).min(rect.height() / VIEW_HEIGHT),
         attitude,
-        faces: Vec::new(),
     };
     scene.grid(&painter);
-    scene.frame();
-    scene.faces.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-    let nose = scene.pixel(project(attitude * FRONT_LABEL));
-    painter.extend(scene.faces.into_iter().map(|(_, shape)| shape));
+    painter.extend(scene.frame().into_iter().map(Shape::mesh));
+    let nose = scene.pixel(scene.view(FRONT_LABEL));
     painter.text(
         nose,
         Align2::CENTER_CENTER,
@@ -267,7 +317,45 @@ pub fn show(ui: &mut Ui, attitude: UnitQuaternion<f32>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{UnitQuaternion, Vec3};
+    use super::{Color32, Pos2, Scene, UnitQuaternion, Vec3, theme};
+
+    fn scene(pitch: f32) -> Scene {
+        Scene {
+            palette: &theme::DARK,
+            center: Pos2::ZERO,
+            scale: 1.,
+            attitude: UnitQuaternion::from_euler_angles(0., pitch, 0.),
+        }
+    }
+
+    // where a color first shows up in paint order
+    fn layer(scene: &Scene, color: Color32) -> Option<usize> {
+        let painted = |mesh: &super::Mesh| mesh.vertices.iter().any(|v| v.color == color);
+        scene.frame().iter().position(painted)
+    }
+
+    #[test]
+    fn markings_paint_over_the_body_and_only_show_from_above() {
+        let level = scene(0.);
+        let palette = level.palette;
+        let arm = layer(&level, palette.arm);
+        let plate = layer(&level, palette.upper_plate);
+        let arrow = layer(&level, palette.nose_arrow);
+        assert!(arm.is_some() && arm < plate && plate < arrow);
+        assert_eq!(
+            layer(&scene(std::f32::consts::PI), palette.nose_arrow),
+            None
+        );
+    }
+
+    #[test]
+    fn solids_are_opaque_and_skip_hidden_faces() {
+        let base = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| Vec3::new(x, y, 0.));
+        let mesh = scene(0.).solid(base, 1., Color32::WHITE);
+        // level shows the top and the rear, the left and right sides are edge on
+        assert_eq!(mesh.vertices.len(), 8);
+        assert!(mesh.vertices.iter().all(|v| v.color.is_opaque()));
+    }
 
     #[test]
     fn camera_keeps_left_on_screen_left_and_near_faces_in_front() {

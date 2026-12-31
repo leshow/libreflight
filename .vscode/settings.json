@@ -1,0 +1,8 @@
+{
+    // check the host crates and the firmware separately, each for its own target
+    "rust-analyzer.check.overrideCommand": [
+        "sh",
+        "-c",
+        "cargo check --all-targets --all-features --message-format=json; cd firmware && cargo check --all-targets --all-features --message-format=json"
+    ]
+}
