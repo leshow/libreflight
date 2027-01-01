@@ -1,4 +1,4 @@
-//! map the palette to the ui and let egui handle the rest
+//! map the palette to the ui
 
 use std::sync::Arc;
 
@@ -7,46 +7,56 @@ use eframe::egui::{
     Theme, Ui,
 };
 
-use crate::colors;
+use crate::colors::{AYU, Colors, hex};
 
 macro_rules! palette {
-    ($($role:ident: ($light:expr, $dark:expr)),+ $(,)?) => {
+    ($theme:ident => $($role:ident: $color:expr),+ $(,)?) => {
         pub struct Palette {
             $(pub $role: Color32,)+
         }
 
-        pub static LIGHT: Palette = Palette { $($role: $light,)+ };
-        pub static DARK: Palette = Palette { $($role: $dark,)+ };
+        impl Palette {
+            const fn new($theme: &Colors) -> Self {
+                Self { $($role: $color,)+ }
+            }
+        }
     };
 }
 
-palette! {
-    // role                 light                 dark
-    accent:            (colors::TEAL,          colors::CYAN),
-    connected:         (colors::PINE_GREEN,    colors::GREEN),
-    connecting:        (colors::OCHRE,         colors::AMBER),
-    error:             (colors::BRICK_RED,     colors::CORAL),
-    connect_button:    (colors::FOREST_GREEN,  colors::FOREST_GREEN),
-    disconnect_button: (colors::BRICK_RED,     colors::BRICK_RED),
-    button_text:       (colors::WHITE,         colors::WHITE),
+palette! { theme =>
+    text:              theme.foreground,
+    weak_text:         theme.muted,
+    accent:            theme.accent,
+    connected:         theme.green,
+    connecting:        theme.yellow,
+    error:             theme.red,
+    connect_button:    theme.green,
+    disconnect_button: theme.red,
+    button_text:       theme.background,
+    background:        theme.background,
+    surface:           theme.surface,
 
     // axes match across setup, sensors and receiver
-    roll:              (colors::TEAL,          colors::CYAN),
-    pitch:             (colors::BURNT_ORANGE,  colors::APRICOT),
-    yaw:               (colors::VIOLET,        colors::LAVENDER),
-    throttle:          (colors::PINE_GREEN,    colors::GREEN),
+    roll:              theme.accent,
+    pitch:             theme.orange,
+    yaw:               theme.purple,
+    throttle:          theme.green,
 
     // quad preview
-    background:        (colors::ICE_BLUE,      colors::MIDNIGHT_BLUE),
-    grid:              (colors::MIST_BLUE,     colors::DARK_NAVY),
-    motor:             (colors::DARK_SLATE,    colors::DARK_SLATE),
-    arm:               (colors::STEEL_BLUE,    colors::BLUE_GRAY),
-    lower_plate:       (colors::DARK_SLATE,    colors::SLATE),
-    upper_plate:       (colors::BLUE_GRAY,     colors::STEEL_BLUE),
-    rear_prop:         (colors::STEEL_BLUE,    colors::SILVER_BLUE),
-    prop_cap:          (colors::WHITE,         colors::OFF_WHITE),
-    nose_arrow:        (colors::WHITE,         colors::WHITE),
+    grid:              theme.line,
+    rear_prop:         theme.muted,
+    prop_cap:          theme.foreground,
+
+    // these stay the same in light and dark
+    motor:             hex(0x414f62),
+    arm:               hex(0x526781),
+    lower_plate:       hex(0x45586f),
+    upper_plate:       hex(0x5f7994),
+    nose_arrow:        Color32::WHITE,
 }
+
+pub static LIGHT: Palette = Palette::new(&AYU.light);
+pub static DARK: Palette = Palette::new(&AYU.dark);
 
 pub fn current(ui: &Ui) -> &'static Palette {
     // use the same resolved style as the surrounding widgets
@@ -75,8 +85,13 @@ pub fn apply(ctx: &Context) {
                 heading.family = FontFamily::Name(SEMIBOLD.into());
             }
             let visuals = &mut style.visuals;
-            // the default grey is hard to read
-            visuals.widgets.noninteractive.fg_stroke.color = visuals.strong_text_color();
+            visuals.widgets.noninteractive.fg_stroke.color = palette.text;
+            visuals.weak_text_color = Some(palette.weak_text);
+            visuals.panel_fill = palette.background;
+            visuals.window_fill = palette.background;
+            // cards, then the header and tabs
+            visuals.faint_bg_color = palette.surface;
+            visuals.extreme_bg_color = palette.surface;
             let selection = &mut visuals.selection;
             selection.bg_fill = palette.accent.gamma_multiply(0.3); // see through, so text stays readable
             selection.stroke = Stroke::new(1.0, palette.accent);

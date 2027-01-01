@@ -126,8 +126,9 @@ impl Motors<'_, Config> {
         self.one(pad, RAW_THROTTLE + THROTTLE_MIN).await;
     }
 
-    // bluejay counts repeats after the first frame
+    // bluejay/bls (after 16.something) counts repeats after the first frame
     async fn repeat(&mut self, pad: Pad, command: u16) {
+        // you need to send the command 6 times to get it to save, picked 10
         for _ in 0..10 {
             self.one(pad, command).await;
             Timer::after_millis(1).await;
